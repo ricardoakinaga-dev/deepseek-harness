@@ -130,6 +130,7 @@ export type GoalErrorCode =
   | 'GOAL_TASK_NOT_FOUND'
   | 'GOAL_TASKS_INCOMPLETE'
   | 'GOAL_HUMAN_AUTHORITY_REQUIRED'
+  | 'GOAL_STATE_CORRUPT'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {

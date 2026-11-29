@@ -6,6 +6,4 @@ recording: authored
 header:
   class: compaction-config-failure
   pin: true
-  systemPromptSource: tool-call-turn
-  toolSchemasSource: compaction-recovery
   changes: 1

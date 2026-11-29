@@ -19,6 +19,7 @@ async function fixtureResult(scenario: string, finalResponse = 'QUEUED_RECOVERY_
   }))
   return {
     sessionId: session.id, finalResponse, events,
+    finishReason: events.findLast(event => event.type === 'turn/end')?.data.reason.kind ?? null,
     notifications: [
       { method: 'session.status', params: { status: 'running' } },
       ...events.map(event => ({ method: 'session.event', params: { event } })),
@@ -85,9 +86,10 @@ describe('canonical subagent final evidence', () => {
     const result = await fixtureResult('subagent-canonical-final', 'PARENT_CANONICAL_OK')
     const progress = result.events.filter(event => event.type === 'user/message')
       .find(event => event.data.source.kind === 'agent-message')!
-    result.events[result.events.indexOf(progress)] = {
+    const duplicatedProgress: typeof progress = {
       ...progress, data: { ...progress.data, content: [{ type: 'text', text: 'PROGRESS_ONLY CANONICAL_CHILD_FINAL' }] },
     }
+    result.events[result.events.indexOf(progress)] = duplicatedProgress
     const child = await childLog()
     expect(() => { assertCanonicalSubagentFinal(result, child, 'continuable') })
       .toThrow('progress must not duplicate the canonical final')

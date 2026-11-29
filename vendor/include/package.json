@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/cordis-plugin-include",
   "description": "Include files in cordis configurations",
-  "version": "1.0.10",
+  "version": "1.2.0-alpha.2",
   "publishConfig": {
     "access": "public"
   },
@@ -18,6 +18,7 @@
       "types": "./lib/types/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
   "files": [
@@ -34,6 +35,6 @@
   },
   "dependencies": {
     "@deepseek-ai/cosmokit": "workspace:~",
-    "js-yaml": "^4.3.2"
+    "yaml": "^2.9.0"
   }
 }

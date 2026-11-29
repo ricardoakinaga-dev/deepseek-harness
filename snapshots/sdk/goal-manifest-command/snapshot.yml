@@ -1,7 +1,7 @@
 version: 1
 scenario: goal-manifest-command
 profile: sdk
-composition: default
+composition: sdk-goal-manifest-command
 recording: authored
 header:
   class: goal-manifest-command

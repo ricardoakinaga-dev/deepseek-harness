@@ -4,8 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import * as yaml from 'js-yaml'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 
 describe('dsh-resilient-compaction bundle', () => {
   it('declares one parseable policy insertion with bounded defaults', () => {
@@ -16,15 +15,14 @@ describe('dsh-resilient-compaction bundle', () => {
       dependencies?: Record<string, string>
       dsh?: { bundle?: { patch?: string } }
     }
-    expect(manifest.dsh?.bundle?.patch).toBe('./cordis.patch.yml')
+    const patch = manifest.dsh?.bundle?.patch
+    expect(patch).toBe('./cordis.patch.yml')
     expect(manifest.dependencies).toHaveProperty(
       '@deepseek-ai/dsh-compaction-resilience-policy',
       'workspace:*',
     )
-    const parsed = yaml.load(
-      readFileSync(resolve(root, manifest.dsh!.bundle!.patch!), 'utf8'),
-      { schema: entryListSchema },
-    )
+    if (patch === undefined) throw new Error('bundle patch is missing')
+    const parsed = loadOverlayPatches('dsh', resolve(root, patch))
     expect(parsed).toEqual([{
       insert: [{
         id: 'compaction-resilience-policy',

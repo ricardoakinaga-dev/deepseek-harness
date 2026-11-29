@@ -17,10 +17,10 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import SandboxPolicyService, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { Session, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import { queueHostSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'
+import { subagentManager } from './manager-internals.ts'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
@@ -29,6 +29,7 @@ import SubagentRuntime from '../src/index.ts'
 import { TestSessionQuery } from './test-session-query.ts'
 import { loadStoredSession } from './persistence-helpers.ts'
 import { startTestActivation } from './local-activation.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 type Script = ConstructorParameters<typeof MockAdapter>[0]
 
@@ -56,7 +57,7 @@ async function setup(script: Script) {
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
   ctx.llm.registerAdapter(['mock'], new MockAdapter(script))
-  const parent = await ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
+  const parent = await ctx.agentLoop.create(brandString<SessionId>('parent'), { provider: 'mock', model: 'mock' })
   return { ctx, parent }
 }
 
@@ -64,7 +65,7 @@ function startSpec(parent: Agent, provider = 'spawn') {
   return {
     provider,
     label: 'child task',
-    request: { prompt: [{ type: 'text' as const, text: 'child task' }], parent },
+    prompt: [{ type: 'text' as const, text: 'child task' }], parent,
     signal: new AbortController().signal,
   }
 }
@@ -119,10 +120,9 @@ describe('continuable policy inheritance', () => {
       expect(current).toHaveBeenCalledExactlyOnceWith(parent.session)
       parent.session.append('permission/preset', { preset: preset === 'auto' ? 'danger-full-access' : 'auto' })
       current.mockImplementation(() => { throw new Error('cold resume must not read parent permission') })
-      await queueHostSubagentPrompt(
-        ctx.subagents, parent, started.childId,
-        [{ type: 'text', text: 'continue please' }], { kind: 'user' }, new AbortController().signal,
-      )
+      await subagentManager(ctx).deliverPrompt(started.childId, [{ type: 'text', text: 'continue please' }], {
+        delivery: 'queue', source: { kind: 'user' }, signal: new AbortController().signal,
+      })
       await waitNoActivation(ctx, started.childId)
       const resumed = await loadStoredSession(ctx.sessionPersistence, started.childId)
       expect(resumed.events.filter(event => event.type === 'permission/preset')).toMatchObject([
@@ -204,14 +204,13 @@ describe('continuable policy inheritance', () => {
     setSandboxMode(parent.session, 'workspace-write')
     const spec = startSpec(parent, provider)
     const started = await ctx.subagents.startActivation({
-      ...spec, delivery: 'parent', request: { ...spec.request, sandboxMode: 'read-only' },
+      ...spec, delivery: 'parent', sandboxMode: 'read-only',
     })
     await waitNoActivation(ctx, started.childId)
     setSandboxMode(parent.session, 'danger-full-access')
-    await queueHostSubagentPrompt(
-      ctx.subagents, parent, started.childId,
-      [{ type: 'text', text: 'continue' }], { kind: 'user' }, new AbortController().signal,
-    )
+    await subagentManager(ctx).deliverPrompt(started.childId, [{ type: 'text', text: 'continue' }], {
+      delivery: 'queue', source: { kind: 'user' }, signal: new AbortController().signal,
+    })
     await waitNoActivation(ctx, started.childId)
     const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
     expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe('read-only')
@@ -261,7 +260,7 @@ describe('continuable policy inheritance', () => {
     let created = 0
     ctx.on('agent/created', () => { created++ })
     await expect(ctx.subagents.startActivation({
-      ...spec, delivery: 'parent', request: { ...spec.request, sandboxMode: 'workspace-write' },
+      ...spec, delivery: 'parent', sandboxMode: 'workspace-write',
     })).rejects.toMatchObject({ code: 'AUTHORITY_AMPLIFICATION' })
     expect(created).toBe(0)
   })
@@ -345,14 +344,9 @@ describe('continuable policy inheritance', () => {
     // The parent widens AFTER the child was created; the resumed child keeps
     // the delegation-time snapshot from its own log.
     setSandboxMode(parent.session, 'danger-full-access')
-    await queueHostSubagentPrompt(
-      ctx.subagents,
-      parent,
-      started.childId,
-      [{ type: 'text', text: 'continue please' }],
-      { kind: 'user' },
-      new AbortController().signal,
-    )
+    await subagentManager(ctx).deliverPrompt(started.childId, [{ type: 'text', text: 'continue please' }], {
+      delivery: 'queue', source: { kind: 'user' }, signal: new AbortController().signal,
+    })
     await waitNoActivation(ctx, started.childId)
 
     const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)

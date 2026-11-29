@@ -1,9 +1,7 @@
 - banner:
   - navigation "Session hierarchy": Use one run_code program to
   - text: PTC mode
-  - group "Session activity":
-    - text: not running ·
-    - time: "Last recorded: turn ended, {{duration}} ago"
+  - button "Session panel"
   - button "More actions"
   - button "Open right sidebar"
   - tablist:
@@ -15,9 +13,13 @@
 - status: Completed
 - button "Completed in {{duration}}" [expanded]
 - button "Called tools, ran code, ran commands" [expanded]
+- button "Context injection runtime-context"
+- button "Context injection skill-catalog"
+- button "Context injection time-context"
 - button "Think The user wants one run_code program that:"
+- button "Present files then deliberately throw AFTER_PRESENT Failed" [expanded]
 - text: Failed
-- 'button "Code Error: code run failed (exception): AFTER_PRESENT"'
+- 'button "Source code Error: code run failed (exception): AFTER_PRESENT"'
 - button "Present files Delivery failed missing.txt"
 - button "Bash Write DELIVERED_REPORT and DELIVERED_NOTE to files"
 - button "Present files Delivered report.txt, 说明.txt"
@@ -41,14 +43,10 @@
 - paragraph: PRESENT_DONE
 - button "Preview {{cwd}}/workspace/report.txt in sidebar"
 - text: report.txt delivered report
-- link "Saved copy · Download":
-  - /url: api/present.download?sessionId=session-{{uuid}}&seq=24&index=0
 - button "Open in Test Editor"
 - button "More ways to open"
 - button "Preview {{cwd}}/workspace/说明.txt in sidebar"
 - text: 说明.txt delivered note
-- link "Saved copy · Download":
-  - /url: api/present.download?sessionId=session-{{uuid}}&seq=24&index=1
 - button "Open in Test Editor"
 - button "More ways to open"
 - button "Copy"

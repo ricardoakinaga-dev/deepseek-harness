@@ -6,6 +6,8 @@ recording: authored
 header:
   class: foreground-confinement-timeout
   pin: true
+  systemPromptSource: tool-call-turn
+  toolSchemasSource: tool-call-turn
 platform: posix
 permission: read-only
 workspace:

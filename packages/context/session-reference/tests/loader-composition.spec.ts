@@ -1,7 +1,7 @@
 /** Real Loader composition preserves retrievable source text outside the bounded preview. */
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,7 +12,8 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createUserMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import * as systemPromptPlugin from '@deepseek-ai/dsh-system-prompt'
 import * as toolsPlugin from '@deepseek-ai/dsh-tools'
 import * as fsPlugin from '@deepseek-ai/dsh-fs-local'
@@ -20,7 +21,7 @@ import * as toolFsPlugin from '@deepseek-ai/dsh-tool-fs'
 import * as sessionPlugin from '@deepseek-ai/dsh-session'
 import * as sessionProjectionPlugin from '@deepseek-ai/dsh-session-projection'
 import * as workingDirectoryPlugin from '@deepseek-ai/dsh-working-directory'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { Session, type SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import * as queryPlugin from '@deepseek-ai/dsh-session-query-sqlite'
 import * as referencePlugin from '@deepseek-ai/dsh-session-reference'
@@ -64,7 +65,7 @@ describe('session-reference real Loader composition', () => {
       ['@deepseek-ai/dsh-working-directory', workingDirectoryPlugin],
       ['@deepseek-ai/dsh-system-prompt', systemPromptPlugin],
       ['@deepseek-ai/dsh-tools', toolsPlugin],
-      ['@deepseek-ai/dsh-tool-executor-native', NativeToolExecutor],
+      ['@deepseek-ai/dsh-tool-registry-native', NativeToolRegistry],
       ['@deepseek-ai/dsh-fs-local', fsPlugin],
       ['@deepseek-ai/dsh-tool-fs', toolFsPlugin],
       ['@deepseek-ai/dsh-session-query-sqlite', queryPlugin],
@@ -84,24 +85,24 @@ describe('session-reference real Loader composition', () => {
 
     let observedEvents: ProjectionHandle<number> | undefined
     if (deferUntilAgentCreated) {
-      expect(ctx.sessions.get(SessionId('reference-source'))).toBeUndefined()
+      expect(ctx.sessions.get(brandString<SessionId>('reference-source'))).toBeUndefined()
       observedEvents = await ctx.sessionProjections.register({
         key: 'reference-fixture/observedEvents', stateVersion: 1,
         stateSchema: z.number().int().nonnegative(), init: () => 0,
         apply: state => state + 1,
       })
     }
-    const target = ctx.sessions.create(SessionId('reference-target'))
+    const target = ctx.sessions.create(brandString<SessionId>('reference-target'))
     const agent = { id: target.id, ctx, session: target } as Agent
     await agentEvents(ctx, agent).serial('agent/created', { source: 'startup' })
     await agentEvents(ctx, agent).serial('agent/created', { source: 'startup' })
     expect(sourceBaselines).toEqual([3])
     if (deferUntilAgentCreated) {
-      expect(observedEvents!.stateOf(ctx.sessions.get(SessionId('reference-source'))!)).toBe(3)
+      expect(observedEvents!.stateOf(ctx.sessions.get(brandString<SessionId>('reference-source'))!)).toBe(3)
     }
     const direct = createUserMessage({
       content: [{ type: 'text', text: 'Use ' + referencePlugin.formatSessionReferenceMention({
-        sessionId: SessionId('reference-source'), label: 'Research',
+        sessionId: brandString<SessionId>('reference-source'), label: 'Research',
       }) }],
       source: { kind: 'user' },
     })
@@ -141,7 +142,7 @@ describe('session-reference real Loader composition', () => {
     let totalLines = Infinity
     for (let offset = 1; offset <= totalLines; offset += 7) {
       const read = await executeToolFixture(ctx, {
-        name: 'read', callId: ToolCallId(`read-${offset}`),
+        name: 'read', callId: brandString<ToolCallId>(`read-${offset}`),
         arguments: { file_path: notice.fullSnapshot.locator, offset, limit: 7 },
         signal: new AbortController().signal,
       })
@@ -165,19 +166,19 @@ describe('session-reference real Loader composition', () => {
     expect(await readdir(spillRoot)).toEqual([dirname(notice.fullSnapshot.locator).split(/[\\/]/).at(-1)])
 
     const captured = target.deriveMessages()
-    ctx.sessions.get(SessionId('reference-source'))!.append('user/message', createUserMessage({
+    ctx.sessions.get(brandString<SessionId>('reference-source'))!.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'LATER_SOURCE_MUTATION' }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    expect(Session.create(SessionId('replayed-target'), target.snapshotEvents()).deriveMessages()).toEqual(captured)
+    expect(Session.create(brandString<SessionId>('replayed-target'), target.snapshotEvents()).deriveMessages()).toEqual(captured)
     expect(await readFile(notice.fullSnapshot.locator, 'utf8')).toBe(transcript)
     if (deferUntilAgentCreated) {
-      expect(observedEvents!.stateOf(ctx.sessions.get(SessionId('reference-source'))!)).toBe(4)
+      expect(observedEvents!.stateOf(ctx.sessions.get(brandString<SessionId>('reference-source'))!)).toBe(4)
     }
     const sourceEntry = Object.values(ctx.loader.resolve(compositionId).subtree?.store ?? {})
       .find(entry => entry.options.name === './source-session.ts')
     if (sourceEntry?.fiber === undefined) throw new Error('Expected live source fixture entry')
     await sourceEntry.fiber.dispose()
     expect(sourceDisposals).toBe(1)
-    expect(ctx.sessions.get(SessionId('reference-source'))).toBeUndefined()
+    expect(ctx.sessions.get(brandString<SessionId>('reference-source'))).toBeUndefined()
   })
 })

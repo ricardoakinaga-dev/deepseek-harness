@@ -1,5 +1,6 @@
-- text: "Explain event sourcing in one sentence.Your parent agent id is \"session-{{uuid}}\". Put your self-contained final result in your final reply; it will be delivered to your parent automatically when you finish. Use send_message({ agent_id: \"session-{{uuid}}\", message: \"<progress or coordination>\" }) when a finding changes what the parent should do next. Do not send a second copy of your final result. The parent shares your workspace but does not automatically receive your transcript, tool output, or reasoning. Sending a message does not end your turn. {{clock}}"
-- button "Copy"
+- button "Task message received {{clock}}":
+  - text: Task message received
+  - time: {{clock}}
 - status: Completed
 - button "Completed in {{duration}}"
 - paragraph: Event sourcing is a pattern where all changes to an application's state are stored as an immutable, append-only sequence of events, rather than persisting only the current state, enabling full auditability, temporal queries, and event-driven architectures.
@@ -11,6 +12,7 @@
 - textbox "Message or run a task, / commands, @ files or sessions"
 - button "Add files or run commands"
 - 'button "Access mode, current: Custom"': Custom
+- button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
 - button "Send message" [disabled]
 - button "1 turns 1 steps · {{throughput}} tok/s": 1 turns 1 steps{{throughput}} tok/s
 - button "7.9K tok · Cache hit 99%": 7.9K tokCache hit 99%

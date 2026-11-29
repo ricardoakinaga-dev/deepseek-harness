@@ -1,8 +1,6 @@
 - banner:
   - navigation "Session hierarchy": Use the read tool twice
-  - group "Session activity":
-    - text: not running ·
-    - time: "Last recorded: turn ended, {{duration}} ago"
+  - button "Session panel"
   - button "More actions"
   - button "Open right sidebar"
   - tablist:

@@ -1,6 +1,6 @@
 /** Models-card control for the existing OpenAI Codex OAuth flow. */
 import { useEffect, useRef, useState } from 'react'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RemoteStreamHandle } from '@deepseek-ai/dsh-typert-protocol'
 import type { CodexLoginFrame, CodexLoginReply, CodexLoginStatus } from '../types.ts'
 import type { NS } from './locales.ts'
@@ -12,8 +12,8 @@ export interface CodexLoginActions {
   signOut: () => Promise<void>
 }
 
-/** Full slot props from Models, locale, and the plugin. */
-export type CodexLoginProps = PropsRuntime<'settings.models.provider-card'> & PropsLocale<typeof NS> & CodexLoginActions
+/** Provider-card fields and OAuth operations consumed by the control. */
+export type CodexLoginProps = Pick<PropsRuntime<'settings.models.provider-card'>, 'provider' | 'configured' | 'keyConfigured'> & PropsLocale<typeof NS> & CodexLoginActions
 
 /** @param props - provider facts and browser operations. @returns Codex sign-in controls for its row. */
 export function CodexLogin({ provider, configured, keyConfigured, t, status, login, signOut }: CodexLoginProps) {
@@ -24,8 +24,8 @@ export function CodexLogin({ provider, configured, keyConfigured, t, status, log
   const [code, setCode] = useState<string>()
   const [prompt, setPrompt] = useState<Extract<CodexLoginFrame, { type: 'prompt' }>>()
   const [answer, setAnswer] = useState('')
-  const stream = useRef<RemoteStreamHandle<CodexLoginFrame, CodexLoginReply>>()
-  const abort = useRef<AbortController>()
+  const stream = useRef<RemoteStreamHandle<CodexLoginFrame, CodexLoginReply> | undefined>(undefined)
+  const abort = useRef<AbortController | undefined>(undefined)
 
   useEffect(() => {
     if (provider.provider !== 'openai-codex') return

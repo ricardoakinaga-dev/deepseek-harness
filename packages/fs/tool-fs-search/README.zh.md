@@ -25,7 +25,7 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-搜索使用 Session 的当前工作目录，包括通过 `working_directory` 切换后的目录。
+搜索使用 Session 的当前工作目录，包括经创建工作树等 Host 操作进入的目录。
 
 在 `ctx.subprocess` 后端之后挂载工具；无需宿主 `rg` 安装，也无需文件系统提供方。模型随后获得优先列出未忽略路径的文件发现与按行组织的内容搜索，两者都有界并受超时防护。
 
@@ -48,11 +48,13 @@ kind: "package-reference"
 | 工具 | 参数 | 行为 |
 |---|---|---|
 | `glob` | `pattern`、`path?`、`include_ignored?`、`exclude?` | 查找路径匹配 glob 模式的文件，默认遵守忽略规则与隐藏文件过滤，显式包含可解除这些过滤，但始终排除 VCS 元数据；不含 `/` 的模式匹配任意深度的基名，因此 `*` 匹配整棵树；常规结果保持按修改时间排序；显式包含时标记被忽略路径，并将其排在未被忽略路径之后 |
-| `grep` | `pattern`、`path?`、`include?` | 用 ripgrep 正则搜索文件内容，并按文件分组返回 `Line N: <preview>` 匹配；`include` 是一个正向 glob 过滤器，逗号分隔列表与否定值会被前置拒绝 |
+| `grep` | `pattern`、`path?`、`include?` | 用 ripgrep 正则搜索文件内容，并按文件分组返回 `Line N: <preview>` 匹配；省略 `include` 或传入空字符串时不限制文件类型；否则 `include` 是一个正向 glob 过滤器，仅含空白的值、逗号分隔列表与否定值会被前置拒绝 |
 
 `include_ignored: true` 包含隐藏与忽略文件；默认值为 `false`。`exclude` 接受至多 32 个正向 ripgrep glob，总计至多 8192 个 UTF-8 字节，不能包含 NUL 或以 `!` 开头。排除规则在两种模式下都生效，且优先于匹配模式。调用方选择生成目录排除规则，例如 `**/node_modules/**`、`**/.next/**` 或 `**/venv/**`；工具没有内置生成目录列表。`.gitignore` 规则在 Git 仓库之外也生效。忽略文件规则与调用方排除规则保留完整结果 spill 与内联采样行为。
 
 常规预算不进入面向模型的 schema：需要周边上下文的模型用 `read` 读取匹配文件，需要后续结果的模型遵循返回的 spill locator 检索提示。
+
+两个工具都选择与同批并行安全调用并发调度。搜索不记录文件观察，超出上限的 spill 在按模型顺序执行的 post-execute 阶段运行，工作目录恢复由工作目录服务按会话串行化。
 
 ### 配置
 
@@ -78,7 +80,7 @@ Node 部署在受支持的 macOS、Linux 与 Windows 目标上获得 `@vscode/ri
 
 ### 失败与恢复
 
-搜索失败携带本包定义的错误码：`SEARCH_INVALID_PATTERN`（ripgrep 拒绝正则或 glob）、`SEARCH_FAILED`（启动失败、目标不可访问、信号终止或 `--json` 输出格式错误）、`SEARCH_RAW_OUTPUT_OVERFLOW`（原始输出超过上限）与 `SEARCH_ABORTED`（协作式超时或调用方取消）。退出 0 表示成功且有结果，退出 1 表示成功的空搜索；模型参数错误仍是普通工具参数错误。
+搜索失败携带本包定义的错误码：`SEARCH_INVALID_PATTERN`（ripgrep 拒绝正则或 glob）、`SEARCH_FAILED`（启动失败、目标不可访问、信号终止或 `--json` 输出格式错误）、`SEARCH_RAW_OUTPUT_OVERFLOW`（原始输出超过上限）与 `SEARCH_ABORTED`（协作式超时或调用方取消）。退出 0 表示成功且有结果，退出 1 表示成功的空搜索；模型参数错误抛出 `ToolArgsError`，错误码为 `INVALID_ARGS`。
 
 -----
 
@@ -107,9 +109,26 @@ Node 部署在受支持的 macOS、Linux 与 Windows 目标上获得 `@vscode/ri
 
 ### 搜索如何运行
 
-每次调用解析打包二进制（`@vscode/ripgrep`，或 pkg 单文件运行时中可执行程序的 `-rg` 伴随文件），前置 `--no-config`，使宿主的 `RIPGREP_CONFIG_PATH` 无法向不受约束的 spawn 注入 `--pre` 预处理器，并把每个模型控制的值作为普通 argv 元素传入——不存在 shell 层，因此不涉及 shell 引号处理。collect 模式预算限制完整发现结果 stdout 与 stderr 尾部；lossy 发现结果读取以 `SEARCH_RAW_OUTPUT_OVERFLOW` 失败，而不是解析静默不完整的流。忽略分类读取未排序的 stdout 管道，仅保留已发现的候选路径，并以最长候选路径为待处理行的上限。更长的无关行会被丢弃直到换行。流读取失败时终止并等待子进程退出。工具从不读取原始 spill 路径。
+未显式提供 `path` 时，如果目录部分的每一项都是普通相对名称且不属于 VCS 元数据目录，`glob` 会为 `packages/core/src/*.ts` 这样的模式在模式过滤阶段跳过无关子树。按顺序添加的 ripgrep glob 先排除目录树，再按前缀中去重后的名称放行目录，最后应用原始文件模式。其他位置的同名目录也可能被遍历，但文件仍只按原模式匹配。新增参数上限为 8 KiB，超过时沿用原遍历方式。搜索根目录、路径分隔符、符号链接处理、匹配规则和修改时间排序保持不变；其他模式仍按原方式遍历。
 
-常规 glob 将模式过滤列表与第二份不带正向 glob 的列表取交集，因为 ripgrep 的正向 glob 会覆盖忽略规则与隐藏文件过滤。两个前台进程在返回前都完全结束，并共享调用信号；stdout 总量受 `rawOutputMaxBytes` 约束，第二份列表仅获得剩余字节预算。如果第一份列表耗尽预算，辅助列表不会启动，调用会明确失败。显式包含忽略文件时还会进行流式分类，仅保留已发现的候选路径；发现列表与分类保留结果分别受此上限约束。两份列表在不同时刻观测工作区，因此并发文件变更可能使路径缺失；发现结果不是原子文件系统快照。
+每次调用通过共享的 [ripgrep 库](../../util/ripgrep/README.zh.md) 解析并启动打包二进制，由它前置 `--no-config` 防止配置启用预处理程序。模型控制的值作为普通 argv 元素传入，不经过 shell 引号处理。collect 模式预算限制完整 stdout 与 stderr 尾部；lossy stdout 读取以 `SEARCH_RAW_OUTPUT_OVERFLOW` 失败，而不是解析静默不完整的流。忽略分类读取未排序的 stdout 管道，仅保留已发现的候选路径，并以最长候选路径为待处理行的上限。更长的无关行会被丢弃直到换行。流读取失败时终止并等待子进程退出。工具从不读取原始 spill 路径。
+
+常规 glob 将模式过滤列表与第二份不带正向 glob 的列表取交集，因为 ripgrep 的正向 glob 会覆盖忽略规则与隐藏文件过滤。两个前台进程在返回前都完全结束，并共享解析后的工作目录及调用信号；stdout 总量受 `rawOutputMaxBytes` 约束，第二份列表仅获得剩余字节预算。如果第一份列表耗尽预算，辅助列表不会启动，调用会明确失败。显式包含忽略文件时还会进行流式分类，仅保留已发现的候选路径；发现列表与分类保留结果分别受此上限约束。两份列表在不同时刻观测工作区，因此并发文件变更可能使路径缺失；发现结果不是原子文件系统快照。
+
+### Native 模式 benchmark
+
+运行 `pnpm run build` 后，将包内诊断脚本编译为外部引用运行时依赖的产物，再用普通 Node 运行：
+
+```sh
+cd packages/fs/tool-fs-search
+node --input-type=module <<'JS'
+import { build } from 'tsdown';
+await build({ config: false, tsconfig: false, dts: false, entry: 'tests/glob-native.perf.ts', outDir: 'tests/.dsh-build', clean: false, deps: { neverBundle: [/^[^./]/] } });
+JS
+node tests/.dsh-build/glob-native.perf.mjs
+```
+
+诊断脚本创建 20,000 个无关文件和六个匹配文件，然后通过原生根注册表测量五次 `ctx.tools.execute()` 调用，使用真实 Agent、工作目录服务和本地 subprocess 后端。输出包括原始耗时、中位数，以及完整值、文本和展示元数据的哈希。`--plugin <built-module>` 选择其他搜索包版本；`--workspace <directory>` 显式选择只读的现有工作区，替代合成目录。计时排除初始化、模型生成、UI 和 Session 持久化；不设耗时阈值。
 
 ### 两类预算、两类产物
 
@@ -140,7 +159,7 @@ Node 部署在受支持的 macOS、Linux 与 Windows 目标上获得 `@vscode/ri
 
 #### 模型看到的内容
 
-组装时，每个段落通过 `ctx.tools.get(name, scope)` 检查对应工具，仅在其可见时输出。grep 段落仅在 read 可见时包含后续使用 read 的句子。同一受支持工具集合下，原文和段落顺序保持不变，包括通过 `run_code` 暴露的 PTC 能力。 这种按 scope 选择文本的机制适用于系统提示词段落。工具 schema 描述仍是注册时的文本，不提及其他工具。
+每个段落都是该工具的 `guidance`，因此会在每个可以调用该工具的作用域中渲染，包括通过 `run_code` 暴露的 PTC 能力；限制该工具的作用域会略去其段落。grep 段落始终包含后续使用 read 的句子。工具 schema 描述仍是注册时的文本，不提及其他工具。
 
 ##### Glob 指导
 
@@ -156,11 +175,11 @@ Use the grep tool — not shell grep or rg — to search file contents. Use read
 
 #### Token 影响
 
-指导成本取决于可见工具；必填的采样选择决定采用哪一个 glob 变体。
+使用指引成本取决于该作用域可以调用的工具，因此限制会移除被限制工具的段落；必填的采样选择决定采用哪一个 glob 变体。
 
 #### KV Cache 影响
 
-可见工具集合、插件作用域、采样选择与指导文本不变时前缀稳定。限制、激活、dispose（资源释放）或改变选择可能从首个变化的段落开始使复用失效。
+已注册的工具、插件作用域、采样选择与使用指引文本不变时前缀稳定。激活、dispose（资源释放）或改变选择可能从首个变化的段落开始使复用失效。
 
 ### 工具 schema
 
@@ -213,6 +232,7 @@ glob 描述声明了配置的超过上限排序方式。生成的 [`glob` 和 `g
 
 - **搜索与文件访问没有共享工作区证明**——只有当工作目录与文件系统根目录指向同一工作区时，返回路径才可继续读取；本包不执行运行时跨服务校验。
 - **打包二进制固定在依赖版本上**——Node 部署使用 `@vscode/ripgrep` 选择的版本；Python 单文件运行时将对应目标的原生版本复制为必需的 `-rg` 伴随文件。不支持的平台或损坏的安装会以 `SEARCH_FAILED` 使调用失败，Python 运行时包则会在启动前拒绝缺少伴随文件的安装。远程或虚拟文件系统需要共置的工作区或另一个搜索消费方。
+- **目录通配符仍遍历工作区**——`src/**/*.ts` 这样的模式不会自动缩小遍历根目录；可显式提供 `path` 来限定范围。
 - **schema 只暴露一个有界页面**——偏移分页、大小写开关、替代输出模式与提供方支撑的发现仍不在本包范围内；达到上限的完整输出需要 spill 后端。
 - **启用采样时仅按搜索根正下方的第一段路径分组**——超过上限的 `glob` 页面在这些顶层条目之间平衡，因此集中在更深处的结果在该层级之下仍会呈现不均；递归平衡被延期。
 

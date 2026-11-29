@@ -7,6 +7,9 @@
   },
   "references": [
     {
+      "path": "../../util/text-search"
+    },
+    {
       "path": "../../util/package-manifest"
     },
     {
@@ -22,6 +25,9 @@
       "path": "../../boot/plugin-manager"
     },
     {
+      "path": "../../preset/agent-preset-registry"
+    },
+    {
       "path": "../../test-support/client-runtime"
     },
     {
@@ -35,6 +41,15 @@
     },
     {
       "path": "../ui-primitives"
+    },
+    {
+      "path": "../ui-conversation/tsconfig.client.json"
+    },
+    {
+      "path": "../ui-input-trigger"
+    },
+    {
+      "path": "../modules"
     },
     {
       "path": "../ui-renderer"

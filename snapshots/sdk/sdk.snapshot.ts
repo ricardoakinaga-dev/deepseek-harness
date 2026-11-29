@@ -1,7 +1,7 @@
 /**
  * Keyless snapshot coverage for the TypeScript SDK path: each scenario spawns
  * the real `dsh --profile sdk` or `sdk-minimal` runtime through
- * `@deepseek-ai/dsh-sdk-client`, drives one turn over stdio JSON-RPC,
+ * `@deepseek-ai/dsh-sdk-client`, drives recorded turns and standalone commands over stdio JSON-RPC,
  * and pins the SDK `RunResult`, the complete notification stream, and the
  * persisted session logs. Replay serves recorded model
  * responses via `llm-replay` (`cordis.snapshot.yml`); `DSH_SNAPSHOT=record`
@@ -64,11 +64,14 @@ import {
   type NotificationSubscription,
   type RunResult,
   type SdkPromptContentBlock,
+  type SdkUserQuestionRequest,
+  type SdkUserQuestionResult,
 } from '@deepseek-ai/dsh-sdk-client'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { deriveReplayScript, parseSessionLog } from '@deepseek-ai/dsh-llm-replay'
 import { readRuntimeIdentity } from '../../apps/cli/src/runtime-identity.ts'
 import { assertCanonicalSubagentFinal, assertQueuedRecovery } from './queued-request-recovery/assert-recovery.ts'
+import { startHttpMcpFixture } from '../../packages/mcp/mcp-client/tests/http-fixture.ts'
 
 const corpusRoot = fileURLToPath(new URL('../', import.meta.url))
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -84,6 +87,8 @@ const MINIMAL_BASH_DESCRIPTION = `Run commands in a bash shell
 * Please run long lived commands in the background, e.g. 'sleep 10 &' or start a server in the background.`
 
 const mode = process.env.DSH_SNAPSHOT ?? 'replay'
+/** Every input reports one fixed zone, so recorded prompts and their time context do not follow the host zone. */
+const SNAPSHOT_TIME_ZONE = 'UTC'
 const recording = mode === 'record'
 const refreshing = mode === 'refresh'
 const sessionWriteMode = recording ? 'record' : refreshing ? 'refresh' : 'replay'
@@ -108,6 +113,14 @@ interface SdkAssertions {
   approvalOutcomes?: readonly ('allowed-once' | 'rejected')[]
   /** Additional profile patches applied after the shared composition. */
   patches?: readonly string[]
+  /** Captured model-request JSONL filename under this scenario's private DSH home. */
+  modelRequestsFile?: string
+  /** Replay caller-owned commands between turns; profile fixtures own any in-turn commands. */
+  replayStandaloneCommands?: boolean
+  /** Submit all manifest images with each standalone command, including rejected invocations. */
+  commandAttachments?: boolean
+  /** Native plan-review choices in the order the fixture requests them. */
+  planReviews?: readonly ('keep' | 'approve' | 'dismiss')[]
   /** Wait for the recorded provider title before sending each subsequent prompt. */
   waitForProviderTitle?: boolean
   /** Final response required from a completed turn before updating goldens. */
@@ -129,9 +142,24 @@ interface SdkAssertions {
   expectedToolDescriptions?: Readonly<Record<string, string>>
   /** Expected runtime-context state in the real assembled request. */
   runtimeContext?: false | { includes: readonly string[]; excludes: readonly string[] }
+  /** An HTTP MCP fixture at `DSH_MCP_DEMO_URL`; the first prompt follows `initialize` without waiting for it. */
+  mcpDemo?: {
+    /** OAuth credential keys whose grants for the fixture URL are saved before the runtime starts. */
+    oauthCredentialKeys: readonly string[]
+    /** Tool calls the fixture serves during the run. */
+    calls: readonly string[]
+  }
 }
 
 const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
+  'team-default-enabled': {
+    expectedFinalResponse: 'TEAM_CONFIG_OK',
+    patches: [
+      fileURLToPath(new URL('../../apps/cli/config/examples/team-mode.yml', import.meta.url)),
+      fileURLToPath(new URL('./team-default-enabled/capture.cordis.yml', import.meta.url)),
+    ],
+    modelRequestsFile: 'team-requests.jsonl',
+  },
   'approval': {
     approvalOutcomes: ['allowed-once', 'rejected'],
     environment: { DSH_PERMISSION_MODE: 'workspace-write' },
@@ -146,13 +174,67 @@ const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
     },
   },
   'desktop-ptc-context': { expectedFinalResponse: 'SDK snapshot OK' },
+  'desktop-ptc-context-scoped': {
+    expectedFinalResponse: 'SDK snapshot OK',
+    patches: [fileURLToPath(new URL('./desktop-ptc-context-scoped/runtime.cordis.yml', import.meta.url))],
+  },
+  'cua-run-code': {
+    expectedFinalResponse: 'The retained application and window report Count: 2. The counter persisted across calls, and the program exposes only tools.cua. The screenshot was attached after the first call.',
+    environment: { DSH_PERMISSION_MODE: 'danger-full-access' },
+    patches: [fileURLToPath(new URL('./cua-run-code/runtime.cordis.yml', import.meta.url))],
+  },
+  'manual-compact': {
+    expectedFinalResponse: 'SDK_COMPACT_OK',
+    patches: [fileURLToPath(new URL('./manual-compact/capture.cordis.yml', import.meta.url))],
+    modelRequestsFile: 'compact-requests.jsonl',
+    replayStandaloneCommands: true,
+  },
+  'permission-switch': {
+    expectedFinalResponse: 'SDK_PERMISSION_OK',
+    environment: { DSH_PERMISSION_MODE: 'danger-full-access' },
+    patches: [fileURLToPath(new URL('./permission-switch/capture.cordis.yml', import.meta.url))],
+    modelRequestsFile: 'permission-requests.jsonl',
+    replayStandaloneCommands: true,
+  },
+  'command-identity': {
+    expectedFinalResponse: 'SDK_PERMISSION_OK',
+    environment: { DSH_PERMISSION_MODE: 'danger-full-access' },
+    patches: [fileURLToPath(new URL('./command-identity/runtime.cordis.yml', import.meta.url))],
+    modelRequestsFile: 'command-identity-requests.jsonl',
+    replayStandaloneCommands: true,
+  },
+  'plan-review': {
+    expectedFinalResponse: 'SDK_PLAN_OK',
+    environment: { DSH_PERMISSION_MODE: 'workspace-write' },
+    patches: [fileURLToPath(new URL('./plan-review/capture.cordis.yml', import.meta.url))],
+    modelRequestsFile: 'plan-requests.jsonl',
+    replayStandaloneCommands: true,
+    planReviews: ['keep', 'approve', 'dismiss'],
+  },
+  'goal-rounds': {
+    environment: { DSH_PERMISSION_MODE: 'workspace-write' },
+    patches: [fileURLToPath(new URL('./goal-rounds/capture.cordis.yml', import.meta.url))],
+    modelRequestsFile: 'goal-requests.jsonl',
+    replayStandaloneCommands: true,
+  },
+  'command-attachments': {
+    environment: { DSH_PERMISSION_MODE: 'workspace-write' },
+    patches: [fileURLToPath(new URL('./command-attachments/capture.cordis.yml', import.meta.url))],
+    modelRequestsFile: 'command-attachment-requests.jsonl',
+    replayStandaloneCommands: true,
+    commandAttachments: true,
+  },
   'minimal-image-compaction': {
     expectedFinalResponse: 'MINIMAL_IMAGE_OK',
-    expectedTools: { bash: ['command'], read_image: ['file_path'], working_directory: [] },
+    expectedTools: { bash: ['command'], read_image: ['file_path'] },
   },
   'session-title-stability': { waitForProviderTitle: true },
   'dynamic-tool-updates': {
     expectedFinalResponse: 'DONE',
+  },
+  'mcp-manager': {
+    expectedFinalResponse: 'MCP_MANAGER_OK',
+    mcpDemo: { oauthCredentialKeys: ['mcp-client/linear'], calls: ['ping', 'ping'] },
   },
   'tool-scheduler-recovery': {
     patches: [fileURLToPath(new URL('./tool-scheduler-recovery/runtime.cordis.yml', import.meta.url))],
@@ -167,8 +249,23 @@ const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
     patches: [fileURLToPath(new URL('./tool-error-details/runtime.cordis.yml', import.meta.url))],
     expectedFinalResponse: 'ERROR_DETAILS_OK',
   },
+  'tool-error-details-scoped': {
+    patches: [fileURLToPath(new URL('./tool-error-details-scoped/runtime.cordis.yml', import.meta.url))],
+    expectedFinalResponse: 'ERROR_DETAILS_OK',
+  },
+  'ptc-cancel': {
+    patches: [fileURLToPath(new URL('./ptc-cancel/runtime.cordis.yml', import.meta.url))],
+  },
   'ptc-turn': {
     patches: [fileURLToPath(new URL('./ptc-turn/runtime.cordis.yml', import.meta.url))],
+    expectedFinalResponse: 'CODE_ONE+CODE_TWO',
+    expectedTools: { run_code: ['code', 'description'] },
+  },
+  'ptc-cancel-scoped': {
+    patches: [fileURLToPath(new URL('./ptc-cancel-scoped/runtime.cordis.yml', import.meta.url))],
+  },
+  'ptc-turn-scoped': {
+    patches: [fileURLToPath(new URL('./ptc-turn-scoped/runtime.cordis.yml', import.meta.url))],
     expectedFinalResponse: 'CODE_ONE+CODE_TWO',
     expectedTools: { run_code: ['code', 'description'] },
   },
@@ -201,7 +298,7 @@ const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
   },
   'persistent-tools': {
     environment: { DSH_SYSTEM_PROMPT: MINIMAL_SYSTEM_PROMPT },
-    expectedTools: { bash: ['command'], str_replace_editor: ['command', 'path'], working_directory: [] },
+    expectedTools: { bash: ['command'], str_replace_editor: ['command', 'path'] },
     expectedSystem: MINIMAL_SYSTEM_PROMPT,
     expectedToolDescriptions: { bash: MINIMAL_BASH_DESCRIPTION },
     runtimeContext: {
@@ -217,6 +314,17 @@ const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
         provider: 'mock',
         model: 'mock-routed',
         reasoningEffort: 'max',
+        maxTokens: 777,
+      },
+    },
+  },
+  'subagent-dsh-sdk-empty-route': {
+    environment: { DSH_TEST_PARENT_PROVIDER: 'deepseek-official', DSH_TEST_PARENT_ROUTE_SCRIPT: 'empty-after-denied' },
+    dshSdkChild: {
+      config: dshSdkChildConfig,
+      agentConfig: {
+        provider: 'mock',
+        model: 'mock-routed',
         maxTokens: 777,
       },
     },
@@ -359,9 +467,9 @@ function assembledSystem(log: PersistedLog): string {
   const event = log.content.trimEnd().split('\n')
     .map(line => JSON.parse(line) as LoggedSystemMessage)
     .find(candidate => candidate.type === 'system/message')
-  const system = event?.data?.message?.content?.[0]?.text
-  if (typeof system !== 'string') throw new Error('session log has no system/message text')
-  return system
+  const content = event?.data?.message?.content
+  if (content === undefined) throw new Error('session log has no system/message text')
+  return content.map(block => block.text).join('')
 }
 
 function assembledRuntimeContexts(log: PersistedLog): string[] {
@@ -463,9 +571,17 @@ interface JsonObject {
 }
 
 interface TurnAction {
+  readonly kind: 'turn'
   readonly turn: number
   readonly content?: JsonObject[]
 }
+
+interface CommandAction {
+  readonly kind: 'command'
+  readonly line: string
+}
+
+type SdkAction = TurnAction | CommandAction
 
 function records(log: string): JsonObject[] {
   return log.split(/\r?\n/)
@@ -497,21 +613,45 @@ function modelFromSession(log: string): { provider: string; model: string } {
   throw new Error('SDK snapshot session has no request model')
 }
 
-function turnActions(log: string): TurnAction[] {
-  const actions: TurnAction[] = []
+/** Replay caller inputs; profile fixtures recreate their own in-turn command activity. */
+function sdkActions(log: string, replayStandaloneCommands: boolean): SdkAction[] {
+  const actions: SdkAction[] = []
+  const commandInputs = new Set<string>()
+  let commandId: string | undefined
   let current: TurnAction | undefined
   for (const record of records(log)) {
+    if (record.type === 'command/run') {
+      if (!replayStandaloneCommands || current !== undefined) continue
+      const data = record.data as JsonObject | undefined
+      if ((data?.source as JsonObject | undefined)?.kind !== 'user') continue
+      if (typeof data?.name !== 'string' || typeof data.args !== 'string' || typeof data.commandId !== 'string') {
+        throw new Error('SDK snapshot command/run requires commandId, name and recorded string arguments')
+      }
+      commandId = data.commandId
+      actions.push({ kind: 'command', line: `/${data.name}${data.args}` })
+      continue
+    }
+    const data = record.data as JsonObject | undefined
+    // Standalone callers send no other input until command/done. Inputs admitted
+    // within that invocation belong to its handler, even when their source is user.
+    if (commandId !== undefined && record.type === 'agent/inbox/spliced' && Array.isArray(data?.inserted)) {
+      for (const message of data.inserted as JsonObject[]) {
+        if (typeof message.id === 'string') commandInputs.add(message.id)
+      }
+    }
+    if (record.type === 'command/done' && data?.commandId === commandId) commandId = undefined
     if (record.type === 'turn/start') {
       const data = record.data as JsonObject | undefined
       if (typeof data?.turn !== 'number') throw new Error('SDK snapshot turn/start has no turn')
-      current = { turn: data.turn }
+      current = { kind: 'turn', turn: data.turn }
       continue
     }
     if (record.type === 'user/message' && current !== undefined && current.content === undefined) {
       const data = record.data as JsonObject | undefined
       const source = data?.source as JsonObject | undefined
-      if (source?.kind === 'user' && Array.isArray(data?.content)) {
-        current = { turn: current.turn, content: data.content as JsonObject[] }
+      if (source?.kind === 'user' && Array.isArray(data?.content)
+        && (typeof data.id !== 'string' || !commandInputs.has(data.id))) {
+        current = { kind: 'turn', turn: current.turn, content: data.content as JsonObject[] }
       }
       continue
     }
@@ -523,10 +663,10 @@ function turnActions(log: string): TurnAction[] {
   return actions
 }
 
-function postTurnEventTypes(log: string): string[] {
+function postActionEventTypes(log: string): string[] {
   const values = records(log)
-  const finalTurnEnd = values.findLastIndex(record => record.type === 'turn/end')
-  return values.slice(finalTurnEnd + 1).flatMap(record => typeof record.type === 'string' ? [record.type] : [])
+  const finalActionEnd = values.findLastIndex(record => record.type === 'turn/end' || record.type === 'command/done')
+  return values.slice(finalActionEnd + 1).flatMap(record => typeof record.type === 'string' ? [record.type] : [])
 }
 
 function materializeInput(
@@ -583,6 +723,63 @@ async function waitForRootEvent(
   }
 }
 
+/**
+ * Save an OAuth grant for each credential key in the managed credential document of one DSH home.
+ * @param dshHome - the runtime's DSH home.
+ * @param url - the MCP server URL each grant is bound to.
+ * @param keys - the OAuth credential keys to grant.
+ */
+async function seedMcpGrants(dshHome: string, url: string, keys: readonly string[]): Promise<void> {
+  await mkdir(dshHome, { recursive: true })
+  const records = Object.fromEntries(keys.map((key, index) => [key, { kind: 'grant', payload: {
+    version: 1, type: 'mcp-oauth-grant', id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    serverUrl: url, issuer: new URL(url).origin, clientKey: `${key}-client`, clientId: 'snapshot-client',
+    tokens: { access_token: 'snapshot-mcp-access-token', token_type: 'Bearer' },
+  } }]))
+  await writeFile(join(dshHome, '.credentials.yaml'), JSON.stringify({ version: 1, records }) + '\n', { mode: 0o600 })
+}
+
+/** Command lifecycle notifications precede the RPC result on the same ordered transport. */
+function collectCommandNotifications(
+  subscription: NotificationSubscription,
+  sessionId: string,
+  result: RunResult,
+  notifications: HarnessNotification[],
+  observe: (notification: HarnessNotification) => void,
+): void {
+  const run = result.events.find(event => event.type === 'command/run')
+  if (run === undefined) throw new Error('Command RunResult has no command/run event')
+  const commandId = run.data.commandId
+  const done = result.events.find(event => event.type === 'command/done' && event.data.commandId === commandId)
+  if (done === undefined || done.type !== 'command/done') throw new Error('Command RunResult has no command/done event')
+  expect(result.finishReason).not.toBeNull()
+  if (done.data.kind === 'error') {
+    expect(result.finishReason).toBe('error')
+    expect(result.finalResponse).toBe(done.data.text)
+  } else {
+    const assistant = result.events.findLast(event => event.type === 'assistant/message')
+    if (assistant !== undefined) {
+      expect(result.finalResponse).toBe(assistant.data.message.content
+        .flatMap(block => block.type === 'text' ? [block.text] : []).join(''))
+    }
+  }
+  let started = false
+  for (let notification = subscription.tryNext(); notification !== undefined; notification = subscription.tryNext()) {
+    observe(notification)
+    const event = notification.params.sessionId === sessionId ? notificationEvent(notification) : undefined
+    const data = event?.data as JsonObject | undefined
+    if (event?.type === 'command/run' && data?.commandId === commandId) started = true
+    if (!started) continue
+    notifications.push(notification)
+    if (event?.type !== 'command/done' || data?.commandId !== commandId) continue
+    expect(done.data.kind).toBe(data.kind)
+    expect(done.data.text).toBe(data.text)
+    expect(done.data.sourceEventSeq).toBe(data.sourceEventSeq)
+    return
+  }
+  throw new Error('SDK command response arrived without its preceding command lifecycle notifications')
+}
+
 // These recorded compositions also pin pre-desktop SDK or headless headers.
 // New desktop-context cases exercise the shipped SDK defaults without this patch.
 const legacySdkCompositions = new Set([
@@ -596,6 +793,7 @@ const legacySdkCompositions = new Set([
   'sdk-dsh-sdk-dynamic-route',
   'sdk-minimal',
   'sdk-serial-created',
+  'sdk-team-session-mode',
   'sdk-upload',
   'session-title',
   'session-title-stability',
@@ -631,16 +829,19 @@ async function runScenario(scenario: CorpusScenario): Promise<{
   finalWorkspace: WorkspaceSnapshotEntry[]
   cwd: string
   runtimeKind: 'source' | 'artifact'
+  modelRequests: JsonObject[]
 }> {
   const workspaceParent = await realpath(tmpdir())
   let workspacePrefix = `sdk-snapshot-${scenario.name}-`
-  if (scenario.name === 'minimal-image-compaction') {
+  const fixedWidthCwd = scenario.name === 'minimal-image-compaction' || scenario.name === 'manual-compact'
+  if (fixedWidthCwd) {
     // mkdtemp appends six characters; JSON quoting is part of the runtime-context text.
     const paddingLength = 192 - JSON.stringify(join(workspaceParent, `${workspacePrefix}XXXXXX`)).length
     if (paddingLength < 0) throw new Error('compaction snapshot temporary root exceeds its fixed cwd text length')
     workspacePrefix += '-'.repeat(paddingLength)
   }
   const cwd = await realpath(await mkdtemp(join(workspaceParent, workspacePrefix)))
+  if (fixedWidthCwd) expect(JSON.stringify(cwd)).toHaveLength(192)
   const dshHome = join(cwd, '.dsh')
   const sessionsRoot = join(dshHome, 'sessions')
   const replayFixtures = recording ? [] : await hydrateReplayFixtures(scenario, cwd)
@@ -687,7 +888,10 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     ignoredRootEntries: RUNTIME_WORKSPACE_ENTRIES,
   })
   const [parentFixture, ...childFixtures] = replayFixtures
-  const actions = turnActions(primaryFixture)
+  const recordedActions = sdkActions(primaryFixture, assertions.replayStandaloneCommands === true)
+  const actions = scenario.name === 'serial-created'
+    ? recordedActions.filter(action => action.kind === 'turn' && action.content !== undefined)
+    : recordedActions
   const resumeReplayFile = scenario.name === 'session-resume' && !recording
     ? join(patchRoot, 'resume-replay.json') : undefined
   const prepareTurnReplay = async (turn: number): Promise<void> => {
@@ -696,10 +900,15 @@ async function runScenario(scenario: CorpusScenario): Promise<{
       .filter(event => 'turn' in event.data && event.data.turn === turn)
     await writeFile(resumeReplayFile, JSON.stringify(deriveReplayScript(events)))
   }
-  if (actions[0] !== undefined) await prepareTurnReplay(actions[0].turn)
+  const firstTurn = actions.find(action => action.kind === 'turn')
+  if (firstTurn !== undefined) await prepareTurnReplay(firstTurn.turn)
+  const mcpDemo = assertions.mcpDemo === undefined ? undefined : await startHttpMcpFixture()
+  if (mcpDemo !== undefined) await seedMcpGrants(dshHome, mcpDemo.url, assertions.mcpDemo!.oauthCredentialKeys)
   const env: Record<string, string> = {
     ...Object.fromEntries(Object.entries(process.env).filter(([, value]) => value !== undefined)) as Record<string, string>,
     ...recording ? {} : REPLAY_CREDENTIAL_ENV,
+    // A runtime that receives a prompt without a zone, such as an SDK subagent child, samples this process zone.
+    TZ: SNAPSHOT_TIME_ZONE,
     DSH_SNAPSHOT: mode,
     DSH_SNAPSHOT_PROVIDER: route.provider,
     DSH_SNAPSHOT_MODEL: route.model,
@@ -716,9 +925,24 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     ...scenario.manifest.environment,
     ...assertions.environment,
     ...childEnvironment,
+    ...mcpDemo === undefined ? {} : { DSH_MCP_DEMO_URL: mcpDemo.url },
     ...resumeReplayFile === undefined ? {} : { DSH_SNAPSHOT_OVERRIDE: resumeReplayFile },
   }
 
+  const planReviews = assertions.planReviews === undefined ? undefined : [...assertions.planReviews]
+  const onUserQuestion = planReviews === undefined ? undefined
+    : async (request: SdkUserQuestionRequest): Promise<SdkUserQuestionResult> => {
+      expect(request.questions).toHaveLength(1)
+      const question = request.questions[0]
+      if (question === undefined) throw new Error('plan review has no question')
+      expect(question.intent?.kind).toBe('plan-review')
+      expect(question.detail).toMatch(/^# /u)
+      const choice = planReviews.shift()
+      if (choice === undefined) throw new Error('unexpected extra plan review')
+      if (choice === 'dismiss') return { cancelled: true }
+      return { answers: [{ id: question.id, selected: [choice === 'approve' ? 'Approve' : 'Keep planning'],
+        ...choice === 'keep' ? { custom: 'Add rollback.' } : {} }] }
+    }
   const createHarness = (model = route.model): DeepSeekHarness => new DeepSeekHarness({
     profile: scenario.manifest.profile,
     ...(assertions.approvalOutcomes === undefined ? {} : { approvalRequests: true }),
@@ -731,6 +955,7 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     cwd,
     provider: route.provider,
     model,
+    ...onUserQuestion === undefined ? {} : { onUserQuestion },
   })
   const expectedRuntimeIdentity = readRuntimeIdentity(new URL(
     existsSync(join(repositoryRoot, 'apps/cli/lib/bin.js'))
@@ -776,13 +1001,41 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     try {
       let session = harness.session(sessionId)
       for (const action of actions) {
+        if (action.kind === 'command') {
+          const execution = await session.run(assertions.commandAttachments === true ? [
+            ...scenario.manifest.input?.attachments?.map(image => ({
+              type: 'image' as const, data: image.data, mimeType: image.mediaType,
+            })) ?? [],
+            { type: 'text', text: action.line },
+          ] : action.line, { timeZone: SNAPSHOT_TIME_ZONE })
+          expect(execution.sessionId).toBe(sessionId)
+          if (scenario.name === 'plan-review' && action === actions.find(item => item.kind === 'command')) {
+            expect(execution).toMatchObject({ finalResponse: 'SDK_PLAN_APPROVED', finishReason: 'completed' })
+            expect(execution.events.filter(event => event.type === 'turn/end'))
+              .toMatchObject([{ data: { turn: 2, reason: { kind: 'completed' } } }])
+          }
+          if (scenario.name === 'goal-rounds') {
+            expect(execution).toMatchObject({ finalResponse: 'SDK_GOAL_DONE', finishReason: 'completed' })
+            expect(execution.events.filter(event => event.type === 'goal/change').map(event => event.data.operation))
+              .toEqual(['create', 'edit', 'complete'])
+            expect(execution.events.filter(event => event.type === 'turn/end')).toMatchObject([
+              { data: { turn: 2, reason: { kind: 'completed' } } },
+              { data: { turn: 3, reason: { kind: 'completed' } } },
+            ])
+          }
+          collectCommandNotifications(subscription, sessionId, execution, notifications, observe)
+          continue
+        }
         if (action.content === undefined || action.turn > 1
           && (scenario.name === 'queued-request-recovery' || scenario.name === 'steered-request-recovery')) {
           await waitForRootEvent(
             subscription,
             sessionId,
             event => event.type === 'turn/end' && (event.data as JsonObject | undefined)?.turn === action.turn,
-            observe,
+            (notification) => {
+              observe(notification)
+              if (assertions.replayStandaloneCommands === true) notifications.push(notification)
+            },
           )
           continue
         }
@@ -794,15 +1047,33 @@ async function runScenario(scenario: CorpusScenario): Promise<{
           await harness.start()
           subscription = harness.client.subscribeSessionTree(sessionId)
           await expect(harness.resumeSession('missing-session')).rejects.toThrow()
-          session = await harness.resumeSession(sessionId)
+          session = await harness.resumeSession(sessionId, { permissionMode: 'read-only' })
           expect(session.id).toBe(sessionId)
         }
-        const result = await session.run(materializeInput(action.content, scenario, cwd, liveSessions), {
-          onNotification: (notification) => {
-            notifications.push(notification)
-            observe(notification)
-          },
-        })
+        let result: RunResult | undefined
+        if (assertions.replayStandaloneCommands === true) {
+          const content = action.content[0]
+          if (action.content.length !== 1 || content?.type !== 'text' || typeof content.text !== 'string') {
+            throw new Error(`${scenario.name} run fixture requires one text block per prompt`)
+          }
+          const outcome = await session.run(content.text, {
+            timeZone: SNAPSHOT_TIME_ZONE,
+            onNotification(message) {
+              notifications.push(message)
+              observe(message)
+            },
+          })
+          result = outcome
+        } else {
+          const outcome = await session.run(materializeInput(action.content, scenario, cwd, liveSessions), {
+            timeZone: SNAPSHOT_TIME_ZONE,
+            onNotification: (notification) => {
+              notifications.push(notification)
+              observe(notification)
+            },
+          })
+          result = outcome
+        }
         results.push(result)
         if (titleSubscription !== undefined) {
           const expected = expectedTitles[results.length - 1]?.data as JsonObject | undefined
@@ -853,7 +1124,10 @@ async function runScenario(scenario: CorpusScenario): Promise<{
           observe,
         )
       }
-      for (const type of postTurnEventTypes(primaryFixture)) {
+      if (scenario.name === 'serial-created') {
+        await harness.client.request('session/wait', { sessionId })
+      }
+      for (const type of postActionEventTypes(primaryFixture)) {
         await waitForRootEvent(subscription, sessionId, event => event.type === type, observe)
       }
       await harness.client.request('session/wait', { sessionId })
@@ -878,10 +1152,15 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     const finalWorkspace = await captureWorkspaceSnapshot(cwd, {
       ignoredRootEntries: RUNTIME_WORKSPACE_ENTRIES,
     })
-    return { results, notifications, observedMethods, logs, initialWorkspace, finalWorkspace, cwd,
-      runtimeKind: expectedRuntimeIdentity.launcher.kind }
+    const modelRequests = assertions.modelRequestsFile !== undefined
+      ? records(await readFile(join(dshHome, assertions.modelRequestsFile), 'utf8'))
+      : []
+    if (planReviews !== undefined) expect(planReviews).toEqual([])
+    if (mcpDemo !== undefined) expect(mcpDemo.calls).toEqual(assertions.mcpDemo!.calls)
+    return { results, notifications, observedMethods, logs, initialWorkspace, finalWorkspace, cwd, modelRequests, runtimeKind: expectedRuntimeIdentity.launcher.kind }
   } finally {
     await harness.close()
+    await mcpDemo?.close()
     await rm(cwd, { recursive: true, force: true })
   }
 }
@@ -1044,7 +1323,7 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
         expect(writerFiles, 'native writer oracle inventory').toEqual(retained
           ? files.map((_, index) => writerSnapshotName(index)).sort() : [])
       }
-      const { results, notifications, observedMethods, logs, initialWorkspace, finalWorkspace, cwd, runtimeKind } = await runScenario(scenario)
+      const { results, notifications, observedMethods, logs, initialWorkspace, finalWorkspace, cwd, modelRequests, runtimeKind } = await runScenario(scenario)
       const ordered = orderLogs(
         logs,
         recording ? logs.length : files.length,
@@ -1052,6 +1331,291 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
       )
       reconcileCatalogCreationTimes(ordered.map(log => log.content), 'validate')
       const actualContext = contextOf(ordered, cwd)
+      if (scenario.name === 'team-default-enabled') {
+        const parent = ordered[0]!
+        const events = parseSessionLog(parent.content)
+        expect(events.filter(event => event.type === 'team/mode').map(event => event.data.enabled)).toEqual([true])
+        expect(events.findIndex(event => event.type === 'team/mode'))
+          .toBeLessThan(events.findIndex(event => event.type === 'step/start'))
+        expect(modelRequests).toHaveLength(6)
+        const first = modelRequests[0]!
+        expect((first.tools as JsonObject[]).map(tool => tool.name)).toEqual(expect.arrayContaining([
+          'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+        ]))
+        expect(JSON.stringify(first.messages)).toContain('Agent Teams is available in this session.')
+        expect(events.filter(event => event.type === 'team/task').map(event => event.data.task))
+          .toEqual([expect.objectContaining({ subject: 'Configured Team', status: 'pending' })])
+        expect(events.filter(event => event.type === 'tool/result').map(event => event.data.message.isError))
+          .toEqual([false, false, false])
+        const child = parseSessionLog(ordered[1]!.content)
+        expect(child.filter(event => event.type === 'team/mode')).toEqual([])
+        const childResults = child.filter(event => event.type === 'tool/result')
+        expect(childResults.map(event => event.data.message.isError)).toEqual([false])
+        expect(JSON.stringify(childResults)).toContain('Configured Team')
+        for (const request of modelRequests) {
+          expect((request.tools as JsonObject[]).map(tool => tool.name)).toContain('team_task_list')
+          expect(JSON.stringify(request.messages)).toContain('Agent Teams is available in this session.')
+        }
+      }
+      if (scenario.name === 'command-attachments') {
+        const parent = ordered[0]
+        if (parent === undefined) throw new Error('command attachments have no persisted Session')
+        const events = parseSessionLog(parent.content)
+        const commands = events.filter(event => event.type === 'command/run')
+        expect(commands.map(event => ({ name: event.data.name, args: event.data.args }))).toEqual([
+          { name: 'plan', args: ' Reply SDK_COMMAND_IMAGE_OK without tools.' },
+          { name: 'plan', args: ' off' },
+          { name: 'compact', args: '' },
+          { name: 'permission', args: ' read-only' },
+          { name: 'goal', args: '' },
+          { name: 'goal', args: ' pause' },
+          { name: 'goal', args: ' resume' },
+          { name: 'goal', args: ' clear' },
+        ])
+        const completed = events.filter(event => event.type === 'command/done')
+        expect(completed.map(event => event.data.commandId)).toEqual(commands.map(event => event.data.commandId))
+        expect(completed.map(event => ({ kind: event.data.kind, text: event.data.text }))).toEqual([
+          { kind: 'success', text: 'Plan mode on. Use /plan off to leave.' },
+          { kind: 'error', text: 'Attachments cannot accompany /plan off.' },
+          { kind: 'error', text: '/compact does not accept attachments' },
+          { kind: 'error', text: '/permission does not accept attachments' },
+          ...Array.from({ length: 4 }, () => ({ kind: 'error',
+            text: 'Attachments only accompany a goal objective: /goal create <JSON> or /goal edit <objective>.' })),
+        ])
+        expect(events.filter(event => event.type === 'plan/mode').map(event => event.data.active)).toEqual([true])
+        expect(events.filter(event => event.type === 'permission/preset').map(event => event.data.preset)).toEqual(['workspace-write'])
+        expect(events.filter(event => event.type === 'goal/change')).toEqual([])
+        expect(events.filter(event => event.type === 'turn/start')).toHaveLength(1)
+        expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+        expect(modelRequests).toHaveLength(1)
+        const userMessages = events.filter(event => event.type === 'user/message' && event.data.source.kind === 'user')
+        expect(userMessages).toHaveLength(1)
+        const content = userMessages[0]?.data.content
+        expect(content).toEqual([
+          { type: 'image', attachment: { attachmentId: scenario.manifest.input?.attachments?.[0]?.id,
+            mediaType: 'image/png', bytes: 69, width: 1, height: 1 } },
+          { type: 'text', text: 'Reply SDK_COMMAND_IMAGE_OK without tools.' },
+        ])
+        const requestMessages = modelRequests[0]?.messages as JsonObject[]
+        expect(requestMessages.map(message => message.content)).toContainEqual(content)
+        expect(JSON.stringify(requestMessages)).toContain('You are in plan mode.')
+        expect(events.findLast(event => event.type === 'assistant/message'))
+          .toMatchObject({ data: { message: { content: [{ type: 'text', text: 'SDK_COMMAND_IMAGE_OK' }] } } })
+      }
+      if (scenario.name === 'goal-rounds') {
+        const parent = ordered[0]
+        if (parent === undefined) throw new Error('goal rounds have no persisted Session')
+        const events = parseSessionLog(parent.content)
+        const objective = 'Verify this task over two rounds without changing files.'
+        const task = { id: 'first-round', criterion: 'The first automatic round reports SDK_GOAL_PROGRESS.' }
+        const commands = events.filter(event => event.type === 'command/run')
+        expect(commands.map(event => ({ name: event.data.name, args: event.data.args, source: event.data.source })))
+          .toEqual([
+            { name: 'goal', args: ` create ${JSON.stringify({ objective, requiredTasks: [task] })}`, source: { kind: 'user' } },
+            { name: 'goal', args: ` accept ${task.id}`, source: { kind: 'user' } },
+          ])
+        expect(events.filter(event => event.type === 'command/done')
+          .map(event => ({ commandId: event.data.commandId, kind: event.data.kind })))
+          .toEqual(commands.map(event => ({ commandId: event.data.commandId, kind: 'success' })))
+        const changes = events.filter(event => event.type === 'goal/change')
+        const manifest = { originalObjective: objective, originalRequiredTasks: [task], scopeRevisions: [] }
+        const pending = { ...manifest, tasks: [{ ...task, status: 'PENDING' }] }
+        const accepted = { ...manifest, tasks: [{ ...task, status: 'ACCEPTED' }] }
+        expect(changes.map(event => event.data)).toMatchObject([
+          { operation: 'create', roundsStarted: 0, goal: { objective, revision: 1, phase: 'active', taskManifest: pending } },
+          { operation: 'edit', roundsStarted: 1, goal: { objective, revision: 2, phase: 'active', taskManifest: accepted } },
+          { operation: 'complete', roundsStarted: 2, goal: { objective, revision: 3, phase: 'complete', taskManifest: accepted } },
+        ])
+        expect(events.filter(event => event.type === 'user/message' && event.data.source.kind === 'goal')
+          .map(event => event.data.source)).toMatchObject([{ round: 1, revision: 1 }, { round: 2, revision: 2 }])
+        expect(events.filter(event => event.type === 'turn/start')).toHaveLength(3)
+        expect(events.filter(event => event.type === 'step/start')).toHaveLength(5)
+        expect(modelRequests).toHaveLength(5)
+        expect(JSON.stringify(modelRequests.at(-1)?.messages)).toContain('<goal_complete>')
+        expect(events.findLast(event => event.type === 'assistant/message'))
+          .toMatchObject({ data: { message: { content: [{ type: 'text', text: 'SDK_GOAL_DONE' }] } } })
+        expect(events.filter(event => event.type === 'sandbox/mode').map(event => event.data.mode)).toEqual(['workspace-write'])
+        expect(events.filter(event => event.type === 'approval/policy').map(event => event.data.policy)).toEqual(['ask'])
+        expect(notifications.flatMap(notification => {
+          const event = notificationEvent(notification)
+          return event?.type === 'goal/change' ? [event] : []
+        })).toEqual(changes)
+      }
+      if (scenario.name === 'plan-review') {
+        const parent = ordered[0]
+        if (parent === undefined) throw new Error('plan review has no persisted Session')
+        const events = parseSessionLog(parent.content)
+        expect(events.filter(event => event.type === 'plan/mode').map(event => event.data.active))
+          .toEqual([true, false, true, false])
+        expect(events.filter(event => event.type === 'user/message').filter(event => event.data.source.kind === 'plan-mode')
+          .map(event => event.data.content)).toEqual([
+          [{ type: 'text', text: 'The user switched this session to plan mode.' }],
+          [{ type: 'text', text: 'The user switched this session to plan mode.' }],
+          [{ type: 'text', text: 'The user switched this session back to the default mode.' }],
+        ])
+        expect(events.filter(event => event.type === 'command/run').map(event => ({ name: event.data.name, args: event.data.args })))
+          .toEqual([{ name: 'plan', args: ' Prepare a plan through exit_plan_mode; revise after feedback and acknowledge approval.' },
+            { name: 'plan', args: '' }, { name: 'plan', args: ' off' }])
+        expect(events.filter(event => event.type === 'permission/preset').map(event => event.data.preset)).toEqual(['workspace-write'])
+        expect(events.filter(event => event.type === 'sandbox/mode').map(event => event.data.mode)).toEqual(['workspace-write'])
+        expect(events.filter(event => event.type === 'approval/policy').map(event => event.data.policy)).toEqual(['ask'])
+        expect(events.filter(event => event.type === 'turn/start')).toHaveLength(4)
+        expect(events.filter(event => event.type === 'step/start')).toHaveLength(6)
+        expect(modelRequests).toHaveLength(6)
+        const active = modelRequests.map((request) => {
+          const messages = request.messages as JsonObject[]
+          const system = JSON.stringify(messages.filter(message => message.role === 'system'))
+          return system.lastIndexOf('Plan mode is active. Follow the plan-mode instructions.')
+            > system.lastIndexOf('Plan mode is inactive. The plan-mode instructions no longer apply.')
+        })
+        expect(active).toEqual([false, true, true, false, true, false])
+        expect(modelRequests.map(request => (request.tools as JsonObject[]).some(tool => tool.name === 'exit_plan_mode')))
+          .toEqual([false, true, true, true, true, true])
+        const toolResults = events.filter(event => event.type === 'tool/result')
+        expect(toolResults).toHaveLength(3)
+        expect(JSON.stringify(toolResults[0]?.data)).toContain('Add rollback.')
+        expect(JSON.stringify(toolResults[1]?.data)).toContain('Plan approved')
+        expect(JSON.stringify(toolResults[2]?.data)).toContain('The user dismissed the plan review')
+      }
+      if (scenario.name === 'command-identity') {
+        const parent = ordered[0]
+        if (parent === undefined) throw new Error('Command identity has no persisted Session')
+        const events = parseSessionLog(parent.content)
+        expect(events.filter(event => event.type === 'command/run').map(event => event.data.name))
+          .toEqual(['access', 'access', 'access'])
+        expect(events.filter(event => event.type === 'command/done').map(event => event.data.kind))
+          .toEqual(['success', 'success', 'error'])
+        expect(events.filter(event => event.type === 'permission/preset').map(event => event.data.preset))
+          .toEqual(['danger-full-access', 'read-only'])
+        const userMessages = events.filter(event => event.type === 'user/message' && event.data.source.kind === 'user')
+        expect(userMessages[0]?.data.content).toEqual([{ type: 'text', text: '/permission read-only' }])
+        expect(modelRequests).toHaveLength(2)
+        const messages = modelRequests[0]?.messages as JsonObject[]
+        expect(messages.some(message => message.role === 'user'
+          && (message.content as JsonObject[]).some(block => block.type === 'text' && block.text === '/permission read-only')))
+          .toBe(true)
+      }
+      if (scenario.name === 'permission-switch') {
+        const parent = ordered[0]
+        if (parent === undefined) throw new Error('permission switch has no persisted Session')
+        const events = parseSessionLog(parent.content)
+        const commands = events.filter(event => event.type === 'command/run')
+        expect(commands.map(event => ({ name: event.data.name, args: event.data.args }))).toEqual([
+          { name: 'permission', args: ' read-only' },
+          { name: 'permission', args: ' read-only' },
+          { name: 'permission', args: ' missing-preset' },
+        ])
+        const completed = events.filter(event => event.type === 'command/done')
+        expect(completed.map(event => event.data.kind)).toEqual(['success', 'success', 'error'])
+        expect(completed.map(event => event.data.commandId)).toEqual(commands.map(event => event.data.commandId))
+        expect(events.filter(event => event.type === 'permission/preset').map(event => event.data.preset))
+          .toEqual(['danger-full-access', 'read-only'])
+        expect(events.filter(event => event.type === 'sandbox/mode').map(event => event.data.mode))
+          .toEqual(['danger-full-access', 'read-only'])
+        expect(events.filter(event => event.type === 'approval/policy').map(event => event.data.policy))
+          .toEqual(['never', 'ask'])
+        expect(events.filter(event => event.type === 'turn/start').map(event => event.data.turn)).toEqual([1, 2])
+        expect(events.filter(event => event.type === 'step/start')).toHaveLength(2)
+        const notices = events.filter(event => event.type === 'user/message' && event.data.source.kind === 'user-approval')
+        expect(notices).toHaveLength(1)
+        expect(modelRequests).toHaveLength(2)
+        const [initialRequest, continuationRequest] = modelRequests
+        if (initialRequest === undefined || continuationRequest === undefined) {
+          throw new Error('permission switch requires its initial and continuation request')
+        }
+        const initialMessages = initialRequest.messages as JsonObject[]
+        const continuationMessages = continuationRequest.messages as JsonObject[]
+        expect(continuationMessages[0]).toEqual(initialMessages[0])
+        for (const field of ['provider', 'model', 'maxTokens', 'reasoningEffort', 'tools']) {
+          expect(continuationRequest[field], `permission switch retained ${field}`).toEqual(initialRequest[field])
+        }
+        const runtimeContexts = continuationMessages.filter(message => (message.source as JsonObject | undefined)?.kind === 'runtime-context')
+        const runtimeText = JSON.stringify(runtimeContexts.at(-1))
+        expect(runtimeText).toContain('Current DSH file policy: read-only.')
+        const texts = continuationMessages.flatMap(message => message.content as JsonObject[])
+          .flatMap(block => block.type === 'text' ? [block.text] : [])
+        expect(texts).toContain('SDK_PERMISSION_READY')
+        expect(continuationMessages.map(message => message.content)).toContainEqual(notices[0]?.data.content)
+        expect(texts).not.toContain('/permission read-only')
+        expect(texts).not.toContain('preset read-only')
+      }
+      if (scenario.name === 'manual-compact') {
+        const parent = ordered[0]
+        if (parent === undefined) throw new Error('manual compact has no persisted Session')
+        const events = parseSessionLog(parent.content)
+        const commands = events.filter(event => event.type === 'command/run')
+        expect(commands).toHaveLength(1)
+        const command = commands[0]
+        if (command === undefined) throw new Error('manual compact has no command record')
+        expect(command.data.name).toBe('compact')
+        const summaries = events.filter(event => event.type === 'compaction/summary')
+        expect(summaries).toHaveLength(1)
+        const summary = summaries[0]
+        if (summary === undefined) throw new Error('manual compact has no summary')
+        expect(summary.data).toMatchObject({ sourceCommandId: command.data.commandId, llmStreamCall: true })
+        const bracket = events.filter(event => event.type === 'compaction/start' || event.type === 'compaction/end')
+        expect(bracket.map(event => event.type)).toEqual(['compaction/start', 'compaction/end'])
+        for (const event of bracket) expect(event.data).toMatchObject({ turn: null, sourceCommandId: command.data.commandId })
+        const done = events.find(event => event.type === 'command/done')
+        expect(done?.data).toMatchObject({ commandId: command.data.commandId, kind: 'success', sourceEventSeq: summary.seq })
+        const checkpoint = events.find(event => event.type === 'user/message'
+          && event.data.source.kind === 'compact-checkpoint')
+        expect(checkpoint?.surfaceOp).toEqual({
+          op: 'replace', startSeq: summary.data.shadowedRange.start, endSeq: summary.data.shadowedRange.end,
+        })
+        expect(events.filter(event => event.type === 'turn/start').map(event => event.data.turn)).toEqual([1, 2])
+        expect(events.filter(event => event.type === 'step/start')).toHaveLength(2)
+        const commandNotifications = notifications.flatMap(notification => {
+          const event = notification.params.sessionId === parent.header.id ? notificationEvent(notification) : undefined
+          return event?.type === 'command/run' || event?.type === 'command/done' ? [event.type] : []
+        })
+        expect(commandNotifications).toEqual(['command/run', 'command/done'])
+
+        expect(modelRequests.map(request => request.purpose)).toEqual([undefined, 'compaction', undefined])
+        const [initialRequest, summaryRequest, continuationRequest] = modelRequests
+        if (initialRequest === undefined || summaryRequest === undefined || continuationRequest === undefined) {
+          throw new Error('manual compact requires an initial, auxiliary, and continuation request')
+        }
+        const initialMessages = initialRequest.messages as JsonObject[]
+        const summaryMessages = summaryRequest.messages as JsonObject[]
+        const continuationMessages = continuationRequest.messages as JsonObject[]
+        expect(summaryRequest.tools).toEqual(initialRequest.tools)
+        expect(continuationRequest.tools).toEqual(initialRequest.tools)
+        expect(continuationRequest.provider).toBe(initialRequest.provider)
+        expect(continuationRequest.model).toBe(initialRequest.model)
+        expect(continuationMessages[0]).toEqual({
+          ...initialMessages[0],
+          id: expect.any(String),
+          source: { ...(initialMessages[0]?.source as JsonObject), reset: true },
+        })
+        expect(continuationMessages[0]?.id).not.toBe(initialMessages[0]?.id)
+        expect(summaryMessages.slice(0, -1)).toEqual(initialMessages)
+        expect(summaryMessages.at(-1)).toMatchObject({ role: 'user', content: [{
+          type: 'text', text: expect.stringContaining('You are now acting as a compaction engine'),
+        }] })
+        const continuationBlocks = continuationMessages.flatMap(message => message.content as JsonObject[])
+        expect(continuationBlocks).toEqual(expect.arrayContaining(summary.data.summary))
+        const texts = continuationBlocks.flatMap(block => block.type === 'text' ? [block.text] : [])
+        expect(texts).not.toContain('/compact')
+        expect(texts).not.toContain(done?.data.text)
+        expect(texts).toContain('SDK_COMPACT_READY')
+      }
+      if (scenario.name === 'ptc-cancel' || scenario.name === 'ptc-cancel-scoped') {
+        const events = results.flatMap(result => result.events)
+        expect(events.find(event => event.type === 'tool/result')).toMatchObject({ data: {
+          message: {
+            toolCallId: 'ptc-cancel',
+            isError: true,
+            content: [{ type: 'text', text: scenario.name === 'ptc-cancel'
+              ? 'Error: tool call aborted'
+              : 'Error: tool call aborted: execution canceled; retained variables were preserved' }],
+          },
+          error: { name: 'AbortError', code: 'ABORTED' },
+        } })
+        expect(events.find(event => event.type === 'turn/end')).toMatchObject({
+          data: { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+        })
+      }
       if (scenario.name === 'minimal-image-compaction') {
         const events = results.flatMap(result => result.events)
         const failures = events.filter(event => event.type === 'turn/end' && event.data.reason.kind === 'error')
@@ -1111,9 +1675,29 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
             { data: { content: [{ type: 'text' }, { type: 'text', text: 'PROGRESS_ONLY' }] } },
           ])
           expect(JSON.stringify(notices[0])).not.toContain('PROGRESS_ONLY')
+        } else {
+          const child = ordered[1]!
+          const childLog = parseSessionLog(child.content)
+          expect(child.header.parentSession).toBe(ordered[0]!.header.id)
+          expect(childLog.filter(event => event.type === 'user/message' && event.data.source.kind === 'agent-message'))
+            .toMatchObject([{ data: {
+              source: { kind: 'agent-message', form: 'relay', senderSessionId: ordered[0]!.header.id },
+              content: [
+                { type: 'text', text: 'Agent lead sent a message: ' },
+                { type: 'text', text: 'Return ONE_SHOT_CHILD_FINAL in your final reply.' },
+                { type: 'text', text: expect.stringContaining('Your final answer is delivered automatically') },
+              ],
+            } }])
+          // Fallback titles are derived from direct human prompts. The child receives its task from the parent agent.
+          expect(childLog.filter(event => event.type === 'user/message' && event.data.source.kind === 'user')).toEqual([])
+          expect(childLog.filter(event => event.type === 'session/title')).toEqual([])
+          expect(notices[0]).toMatchObject({ data: {
+            source: { kind: 'subagent-settled', senderSessionId: child.header.id, stopReason: 'completed' },
+          } })
         }
       }
-      if (scenario.name === 'subagent-dsh-sdk-diagnostic' || scenario.name === 'subagent-dsh-sdk-dynamic-route') {
+      if (scenario.name === 'subagent-dsh-sdk-diagnostic' || scenario.name === 'subagent-dsh-sdk-dynamic-route'
+        || scenario.name === 'subagent-dsh-sdk-empty-route') {
         const parentEvents = records(ordered[0]!.content)
         const notices = parentEvents.filter(event => event.type === 'user/message'
           && (event.data as JsonObject | undefined)?.source !== undefined
@@ -1125,7 +1709,9 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
         expect(catalog.every(event => (event.data as JsonObject).mode === 'external')).toBe(true)
         const expectedContent = scenario.name === 'subagent-dsh-sdk-diagnostic'
           ? 'partial child loader answer'
-          : 'child route: mock/mock-routed/max/777; cwd:'
+          : scenario.name === 'subagent-dsh-sdk-empty-route'
+            ? 'child route: mock/mock-routed/default/777; cwd:'
+            : 'child route: mock/mock-routed/max/777; cwd:'
         for (const notice of notices) expect(JSON.stringify(notice)).toContain(expectedContent)
         const finalAssistant = parentEvents.findLastIndex(event => event.type === 'assistant/message')
         for (const notice of notices) expect(parentEvents.indexOf(notice)).toBeLessThan(finalAssistant)
@@ -1166,6 +1752,12 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
         expect(events.filter(event => event.type === 'tool/result').at(-1)).toMatchObject({ data: { message: {
           toolCallId: 'call_dynamic_ping', isError: false, content: [{ type: 'text', text: 'pong' }],
         } } })
+      }
+      if (scenario.name === 'mcp-manager') {
+        // The configured server and the Linear connector's registered server both reach the first request.
+        const header = records(ordered[0]!.content).find(event => event.type === 'request/header')
+        const names = ((header?.data as { header: { tools: LoggedTool[] } } | undefined)?.header.tools ?? []).map(tool => tool.name)
+        expect(names).toEqual(expect.arrayContaining(['mcp__configured__ping', 'mcp__linear__ping']))
       }
       if (scenario.name === 'tool-scheduler-recovery') {
         expect(results).toHaveLength(2)
@@ -1219,7 +1811,7 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
           message: { content: [{ type: 'text', text: expect.stringContaining('subagent limit reached (active child limit: 1)') }], isError: true },
         } })
       }
-      if (scenario.name === 'tool-error-details') {
+      if (scenario.name === 'tool-error-details' || scenario.name === 'tool-error-details-scoped') {
         const events = results.flatMap(result => result.events)
         const headers = events.filter(event => event.type === 'request/header')
           .map(event => (event.data.header as { tools: { name: string }[] }).tools.map(tool => tool.name))
@@ -1246,7 +1838,8 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
         const parent = ordered[0]
         if (parent === undefined) throw new Error(`${scenario.name}: no primary session log`)
         const turnEnds = records(parent.content).filter(record => record.type === 'turn/end')
-        expect(turnEnds, `${scenario.name}: completed turns`).toHaveLength(results.length)
+        const expectedTurns = records(replayContents[0]!).filter(record => record.type === 'turn/end')
+        expect(turnEnds, `${scenario.name}: completed turns`).toHaveLength(expectedTurns.length)
         for (const turnEnd of turnEnds) expect(turnEnd).toMatchObject({ data: { reason: { kind: 'completed' } } })
       }
 
@@ -1343,7 +1936,7 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
         expect(systems.map(event => event.surfaceOp)).toEqual(['append', 'append'])
         const prompts = systems.map(event => (event.data as {
           message: { content: Array<{ text: string }> }
-        }).message.content[0]!.text)
+        }).message.content.map(block => block.text).join(''))
         expect(prompts[0]).not.toContain('Snapshot guidance added after the first read')
         expect(prompts[1]).toContain('Snapshot guidance added after the first read')
         expect(prompts[1]).not.toBe(prompts[0])
@@ -1394,10 +1987,19 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
       }
       if (scenario.name === 'serial-created') {
         expect(observedMethods.has('subagent.started')).toBe(false)
+        const turns = parseSessionLog(ordered[0]!.content).filter(event => event.type === 'turn/end')
+        expect(turns.map(event => event.data.reason)).toEqual([
+          { kind: 'aborted', reason: { kind: 'user' } },
+          { kind: 'completed' },
+        ])
       }
       if (ordered.length > 1 && assertions.dshSdkChild === undefined) {
         expect(observedMethods.has('subagent.started')).toBe(true)
         expect(observedMethods.has('subagent.finished')).toBe(true)
+        for (const notification of notifications.filter(item => item.method === 'subagent.finished')) {
+          const child = ordered.find(log => log.header.id === notification.params.childSessionId)
+          expect(notification.params.parentSessionId).toBe(child?.header.parentSession)
+        }
       }
     })
   }

@@ -5,6 +5,7 @@
     - time: "Last recorded: turn ended, {{duration}} ago"
     - text: "· Recorded failure: SERVER"
   - text: Standard mode
+  - button "Session panel"
   - button "More actions"
   - button "Open right sidebar"
   - tablist:
@@ -15,8 +16,9 @@
 - button "Copy"
 - status: Failed
 - button "Failed" [disabled] [expanded]
-- group:
-  - status: Retried model request (2/2) · {{duration}}
+- button "Injected context"
+- status: Retried model request (2/2) · {{duration}}
+- button "Retried model request (2/2) {{duration}}"
 - status:
   - text: This turn failedupstream 503
   - code: SERVER
@@ -24,5 +26,5 @@
 - button "Add files or run commands"
 - 'button "Access mode, current: Workspace Write"': Workspace Write
 - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
-- button "Send message" [disabled]
+- button "Continue generating"
 - text: 1 turns 1 steps

@@ -52,7 +52,7 @@ export const en = {
   deviceCode: 'Verification code: {code}',
 } satisfies Record<Key, string>
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Codex authorization copy. */
     'codex-login': Key

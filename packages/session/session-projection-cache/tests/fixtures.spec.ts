@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionStore, { SESSION_FORMAT_VERSION, type SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { ProjectionCheckpoint, ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
@@ -34,6 +34,7 @@ import {
 } from '@deepseek-ai/dsh-storage-domain'
 import SessionProjectionCache from '../src/index.ts'
 import { checkpointRow, projectionCacheDomainSpec } from '../src/spec.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
@@ -175,7 +176,7 @@ afterEach(async () => {
 describe('checkpoint JSON preservation', () => {
   it('preserves opaque keys through StorageDomain read, put, and reopen', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-opaque-'))
-    const id = SessionId('opaque-fixture')
+    const id = brandString<SessionId>('opaque-fixture')
     const archived = await placeDoc(root, id, 'v7-opaque-session-doc.json')
     expect(archived.version).toBe(7)
     const ctx = await storageHarness(root)
@@ -230,11 +231,11 @@ describe('archived version recovery', () => {
 
     const { ctx, cache } = await harness(root)
     expect(cache.cachedSnapshot(
-      headerFor(SessionId(sid), record.identity),
+      headerFor(brandString<SessionId>(sid), record.identity),
       ['title'],
     )).toBeUndefined()
     expect(cache.cachedPredecessorTitle(
-      headerFor(SessionId(sid), record.identity),
+      headerFor(brandString<SessionId>(sid), record.identity),
     )).toEqual({
       asOfSeq: record.rows.title?.seq,
       values: { title: record.rows.title?.val },
@@ -246,7 +247,7 @@ describe('archived version recovery', () => {
     ) as { version: number }
     expect(migrated.version).toBe(projectionCacheDomainSpec.version)
 
-    await assertRewrite(ctx, root, SessionId(sid))
+    await assertRewrite(ctx, root, brandString<SessionId>(sid))
   })
 
   for (const [fixture, storedVersion] of [
@@ -256,7 +257,7 @@ describe('archived version recovery', () => {
   ] as const) {
     it(`opens ${fixture} without serving its unbound fold, then rewrites it current`, async () => {
       const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-fx-'))
-      const id = SessionId('fixture-session')
+      const id = brandString<SessionId>('fixture-session')
       const doc = await placeDoc(root, id, fixture)
       expect(doc.version).toBe(storedVersion)
 
@@ -278,7 +279,7 @@ describe('archived version recovery', () => {
 
   it('opens an archived v7 row without cacheFingerprint and refolds it from the complete log', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-v7-'))
-    const id = SessionId('v7-environment')
+    const id = brandString<SessionId>('v7-environment')
     const doc = await placeDoc(root, id, 'v7-session-doc.json')
     expect(doc.version).toBe(7)
     const { ctx, cache } = await harness(root)
@@ -337,7 +338,7 @@ describe('archived version recovery', () => {
     const { cache } = await harness(root)
     const listed = (id: string): SessionHeader => ({
       version: SESSION_FORMAT_VERSION,
-      id: SessionId(id),
+      id: brandString<SessionId>(id),
       createdAt: 10,
       cwd: '/work',
       isSeeded: false,
@@ -354,7 +355,7 @@ describe('archived version recovery', () => {
 
   it('refuses a lineage-less archive for a seeded caller (lifecycle mismatch, cold rebuild)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-fx-'))
-    const id = SessionId('fixture-seeded')
+    const id = brandString<SessionId>('fixture-seeded')
     const doc = await placeDoc(root, id, 'v5-lineageless-doc.json')
 
     const { cache } = await harness(root)
@@ -373,7 +374,7 @@ describe('archived version recovery', () => {
       version: projectionCacheDomainSpec.version,
       record: { identity: { createdAt: 'not-a-number' }, rows: 'not-an-object' },
     }))
-    const good = await placeDoc(root, SessionId('survivor'), 'v5-session-doc.json')
+    const good = await placeDoc(root, brandString<SessionId>('survivor'), 'v5-session-doc.json')
 
     const ctx = new Context()
     contexts.push(ctx)
@@ -402,12 +403,12 @@ describe('archived version recovery', () => {
     // The broken record reads as absent; its predecessor-stamped neighbor
     // remains available for a safe current rewrite.
     const cache = ctx.sessionProjectionCache
-    expect(cache.cachedSnapshot(headerFor(SessionId('broken'), { createdAt: 0 })))
+    expect(cache.cachedSnapshot(headerFor(brandString<SessionId>('broken'), { createdAt: 0 })))
       .toBeUndefined()
     expect(cache.cachedSnapshot(
-      headerFor(SessionId('survivor'), good.record.identity),
+      headerFor(brandString<SessionId>('survivor'), good.record.identity),
       ['title'],
     )).toBeUndefined()
-    await assertRewrite(ctx, root, SessionId('survivor'))
+    await assertRewrite(ctx, root, brandString<SessionId>('survivor'))
   })
 })

@@ -2,8 +2,9 @@
 
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import { GOAL_CHANGE_VERSION, GoalId } from './runtime.ts'
-import type { GoalBlockReason, GoalPhase, GoalRef, GoalSnapshot, GoalTaskDefinition, GoalTaskManifest, GoalTaskStatus } from './types.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { GOAL_CHANGE_VERSION } from './runtime.ts'
+import type { GoalBlockReason, GoalId, GoalPhase, GoalRef, GoalSnapshot, GoalTaskDefinition, GoalTaskManifest, GoalTaskStatus } from './types.ts'
 import type {
   FoldedGoal,
   GoalChangeMeta,
@@ -168,7 +169,7 @@ function decodeSnapshot(value: unknown, allowTaskManifest: boolean): GoalSnapsho
     throw new Error(`goal change goal for phase ${phase} must have exactly ${expectedKeys} fields`)
   }
   return {
-    id: GoalId(value['id']),
+    id: brandString<GoalId>(value['id']),
     revision: positiveInteger(value['revision'], 'goal.revision'),
     objective: value['objective'],
     phase,
@@ -186,7 +187,7 @@ function decodeRef(value: unknown): GoalRef {
   if (typeof value['id'] !== 'string' || value['id'].length === 0) {
     throw new Error('goal clear tombstone id must be a non-empty string')
   }
-  return { id: GoalId(value['id']), revision: positiveInteger(value['revision'], 'cleared.revision') }
+  return { id: brandString<GoalId>(value['id']), revision: positiveInteger(value['revision'], 'cleared.revision') }
 }
 
 /**
@@ -283,16 +284,16 @@ function validateSnapshotTransition(
         || JSON.stringify(next.blockedReason) !== JSON.stringify(current.blockedReason)) {
         throw new Error('goal edit cannot change phase or blocked reason')
       }
-      if (JSON.stringify(next.taskManifest) === JSON.stringify(current.taskManifest)) break
       const before = current.taskManifest
       const after = next.taskManifest
-      if (current.phase === 'complete' || after === undefined
-        || next.maxGoalRounds !== current.maxGoalRounds) {
+      const objectiveChanged = next.objective !== current.objective
+      if (JSON.stringify(after) === JSON.stringify(before) && (!objectiveChanged || before === undefined)) break
+      if (current.phase === 'complete' || after === undefined) {
         throw new Error('goal edit cannot remove or replace the original task manifest')
       }
       if (before === undefined) {
         const firstScope = after.scopeRevisions[0]
-        if (next.objective !== current.objective || after.originalObjective !== current.objective
+        if (objectiveChanged || next.maxGoalRounds !== current.maxGoalRounds || after.originalObjective !== current.objective
           || after.originalRequiredTasks.length !== 0
           || after.scopeRevisions.length !== 1 || firstScope === undefined
           || after.tasks.some(task => task.status !== 'PENDING')) {
@@ -304,7 +305,7 @@ function validateSnapshotTransition(
         || JSON.stringify(before.originalRequiredTasks) !== JSON.stringify(after.originalRequiredTasks)) {
         throw new Error('goal edit cannot replace the original task manifest')
       }
-      if (next.objective !== current.objective) {
+      if (objectiveChanged) {
         const beforeDefinitions = before.tasks.map(({ id, criterion }) => ({ id, criterion }))
         const afterDefinitions = after.tasks.map(({ id, criterion }) => ({ id, criterion }))
         if (JSON.stringify(before.scopeRevisions) !== JSON.stringify(after.scopeRevisions)
@@ -314,6 +315,7 @@ function validateSnapshotTransition(
         }
         break
       }
+      if (next.maxGoalRounds !== current.maxGoalRounds) throw new Error('goal task edit cannot change maxGoalRounds')
       if (JSON.stringify(before.scopeRevisions) === JSON.stringify(after.scopeRevisions)) {
         if (JSON.stringify({ ...before, tasks: [] }) !== JSON.stringify({ ...after, tasks: [] })
           || after.tasks.filter((task, index) => task.status !== before.tasks[index]?.status).length !== 1) {
@@ -322,8 +324,7 @@ function validateSnapshotTransition(
         break
       }
       if (JSON.stringify(after.scopeRevisions.slice(0, -1)) !== JSON.stringify(before.scopeRevisions)
-        || after.scopeRevisions.length !== before.scopeRevisions.length + 1
-        || next.objective !== current.objective) {
+        || after.scopeRevisions.length !== before.scopeRevisions.length + 1) {
         throw new Error('goal scope revision must append to the original manifest')
       }
       for (const task of after.tasks) {

@@ -6,8 +6,8 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { GoalId } from '@deepseek-ai/dsh-goal'
-import type { GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { GoalId, GoalRef, GoalView } from '@deepseek-ai/dsh-goal/types'
 import { boundContextSummary, createUserMessage, HarnessError } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 declare module '@deepseek-ai/dsh-llm' {
@@ -188,7 +188,7 @@ function goalRef(goalId: string, revision: number): GoalRef {
       'GOAL_TOOL_INVALID_UPDATE',
     )
   }
-  return { id: GoalId(goalId), revision }
+  return { id: brandString<GoalId>(goalId), revision }
 }
 
 /** Stable compact model result; activation is an observation, not replay state. */
@@ -237,6 +237,7 @@ export function apply(ctx: Context, config: Config): void {
     name: 'tool:goal',
     order: ctx.systemPrompt.getSectionOrder('TOOL_GOAL'),
     text: guidance(resolved.blockedAfterConsecutiveRounds),
+    retirement: 'The goal-management tools are no longer available. Their guidance no longer applies.',
   })
 
   ctx.tools.register(defineTool({
@@ -312,10 +313,6 @@ export function apply(ctx: Context, config: Config): void {
     execute(args, exec) {
       const execution = goalToolExecution(ctx, exec)
       const ref = goalRef(args.goal_id, args.revision)
-      const replacements = {
-        ...hasText(args.objective) ? { objective: args.objective } : {},
-        ...hasRoundCap(args.max_goal_rounds) ? { maxGoalRounds: args.max_goal_rounds } : {},
-      }
       if (args.action !== 'task_status'
         && (args.task_id !== undefined || args.task_status !== undefined)) {
         throw new HarnessError('task fields require task_status action', 'GOAL_TOOL_INVALID_UPDATE')
@@ -333,20 +330,14 @@ export function apply(ctx: Context, config: Config): void {
       }
       if (args.action === 'edit') {
         requireDirectHuman(ctx, execution)
-        if (hasText(args.blocked_reason)) {
-          throw new HarnessError('blocked_reason is valid only with action blocked', 'GOAL_TOOL_INVALID_UPDATE')
-        }
-        const goal = ctx.goals.edit(execution.agent, ref, replacements)
+        const goal = ctx.goals.edit(execution.agent, ref, {
+          ...hasText(args.objective) ? { objective: args.objective } : {},
+          ...hasRoundCap(args.max_goal_rounds) ? { maxGoalRounds: args.max_goal_rounds } : {},
+        })
         return Promise.resolve(goalValue(goal))
       }
       if (args.action === 'pause' || args.action === 'resume') {
         requireDirectHuman(ctx, execution)
-        if (hasText(args.objective) || hasRoundCap(args.max_goal_rounds) || hasText(args.blocked_reason)) {
-          throw new HarnessError(
-            'objective and max_goal_rounds are valid only with action edit; blocked_reason is valid only with action blocked',
-            'GOAL_TOOL_INVALID_UPDATE',
-          )
-        }
         const current = ctx.goals.get(execution.agent)
         if (args.action === 'resume' && current?.id === ref.id && current.revision === ref.revision
           && current.phase === 'paused') {
@@ -361,15 +352,6 @@ export function apply(ctx: Context, config: Config): void {
         return Promise.resolve(goalValue(goal))
       }
       const authority = completionAuthority(ctx, execution)
-      if (hasText(args.objective) || hasRoundCap(args.max_goal_rounds)) {
-        throw new HarnessError(
-          'objective and max_goal_rounds are valid only with action edit',
-          'GOAL_TOOL_INVALID_UPDATE',
-        )
-      }
-      if (args.action === 'complete' && hasText(args.blocked_reason)) {
-        throw new HarnessError('blocked_reason is valid only with action blocked', 'GOAL_TOOL_INVALID_UPDATE')
-      }
       if (args.action === 'blocked'
         && (args.blocked_reason === undefined || args.blocked_reason.trim().length === 0)) {
         throw new HarnessError('blocked_reason is required with action blocked', 'GOAL_TOOL_INVALID_UPDATE')
@@ -406,10 +388,13 @@ export function apply(ctx: Context, config: Config): void {
       args.action === 'task_status' ? 'Update goal task'
         : `${args.action === 'blocked' ? 'Mark' : args.action.charAt(0).toUpperCase() + args.action.slice(1)} goal`,
       'other',
-      hasText(args.blocked_reason) ? args.blocked_reason
-        : hasText(args.objective) ? args.objective
-          : hasRoundCap(args.max_goal_rounds) ? args.max_goal_rounds
-            : hasText(args.task_id) ? `${args.task_id}: ${args.task_status ?? 'unknown'}` : args.goal_id,
+      args.action === 'blocked' && hasText(args.blocked_reason)
+        ? args.blocked_reason
+        : args.action === 'edit' && hasText(args.objective)
+          ? args.objective
+          : args.action === 'edit' && hasRoundCap(args.max_goal_rounds) ? args.max_goal_rounds
+            : args.action === 'task_status' && hasText(args.task_id)
+              ? `${args.task_id}: ${args.task_status ?? 'unknown'}` : args.goal_id,
     ),
   }))
 }

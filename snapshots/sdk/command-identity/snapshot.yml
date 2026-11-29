@@ -1,0 +1,8 @@
+version: 1
+scenario: command-identity
+profile: sdk
+composition: sdk-desktop
+recording: authored
+header:
+  class: sdk-command-identity
+  pin: true

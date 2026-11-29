@@ -6,6 +6,5 @@ recording: authored
 header:
   class: resilient-compaction-success
   pin: true
-  systemPromptSource: compaction-recovery
-  toolSchemasSource: compaction-recovery
   changes: 1
+  promptChanges: 1

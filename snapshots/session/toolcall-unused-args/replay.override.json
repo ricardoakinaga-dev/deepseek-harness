@@ -1,0 +1,90 @@
+{
+  "patches": [
+    {
+      "at": 0,
+      "entry": {
+        "kind": "chunks",
+        "chunks": [
+          {
+            "type": "block-start",
+            "index": 0,
+            "blockType": "tool-call"
+          },
+          {
+            "type": "tool-call-delta",
+            "index": 0,
+            "id": "call_create_goal",
+            "name": "create_goal",
+            "argumentsDelta": "{\"objective\":\"Find marker in both seed files.\",\"max_goal_rounds\":4,\"required_tasks\":[{\"id\":\"ts-marker\",\"criterion\":\"Find marker in seed/example.ts using grep with an empty include filter.\"},{\"id\":\"md-marker\",\"criterion\":\"Find marker in seed/example.md using grep with an empty include filter.\"}]}"
+          },
+          {
+            "type": "block-end",
+            "index": 0,
+            "block": {
+              "type": "tool-call",
+              "id": "call_create_goal",
+              "name": "create_goal",
+              "arguments": "{\"objective\":\"Find marker in both seed files.\",\"max_goal_rounds\":4,\"required_tasks\":[{\"id\":\"ts-marker\",\"criterion\":\"Find marker in seed/example.ts using grep with an empty include filter.\"},{\"id\":\"md-marker\",\"criterion\":\"Find marker in seed/example.md using grep with an empty include filter.\"}]}"
+            }
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 1
+            }
+          },
+          {
+            "type": "finish",
+            "reason": {
+              "kind": "tool-calls"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "at": 3,
+      "entry": {
+        "kind": "chunks",
+        "chunks": [
+          {
+            "type": "block-start",
+            "index": 0,
+            "blockType": "tool-call"
+          },
+          {
+            "type": "tool-call-delta",
+            "index": 0,
+            "id": "call_pause_goal",
+            "name": "update_goal",
+            "argumentsDelta": "{\"goal_id\":\"{{fromRequest:goal-[0-9a-f-]+}}\",\"revision\":1,\"action\":\"pause\",\"objective\":\"SHOULD NOT REPLACE\",\"max_goal_rounds\":12,\"blocked_reason\":\"ignored\"}"
+          },
+          {
+            "type": "block-end",
+            "index": 0,
+            "block": {
+              "type": "tool-call",
+              "id": "call_pause_goal",
+              "name": "update_goal",
+              "arguments": "{\"goal_id\":\"{{fromRequest:goal-[0-9a-f-]+}}\",\"revision\":1,\"action\":\"pause\",\"objective\":\"SHOULD NOT REPLACE\",\"max_goal_rounds\":12,\"blocked_reason\":\"ignored\"}"
+            }
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 1
+            }
+          },
+          {
+            "type": "finish",
+            "reason": {
+              "kind": "tool-calls"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

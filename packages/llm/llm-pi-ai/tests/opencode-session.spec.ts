@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { BlockAssembler, userAgent } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '../src/adapter.ts'
@@ -29,14 +30,20 @@ describe('OpenCode conversation routing', () => {
       profiles: () => profiles,
       resolveApiKey: () => Promise.resolve('test-key'),
       auth: memoryAuth(),
+      prepareHeaders: (_request, headers) => {
+        headers.set('X-OpenCode-Session', 'stale-contributor-id')
+        headers.set('x-contributed', 'retained')
+        return headers
+      },
     })
-    const request = { provider, model: 'deepseek-v4-flash', sessionId: SessionId('conversation-a'), messages: [] }
+    const request = { provider, model: 'deepseek-v4-flash', sessionId: brandString<SessionId>('conversation-a'), messages: [] }
 
     await consume(adapter, request)
     await consume(adapter, request)
 
     expect(server.headers.map(headers => headers['x-opencode-session'])).toEqual(['conversation-a', 'conversation-a'])
     expect(server.headers[0]?.['x-company']).toBe('retained')
+    expect(server.headers[0]?.['x-contributed']).toBe('retained')
     expect(server.headers[0]?.['user-agent']).toBe(userAgent())
   })
 
@@ -54,7 +61,7 @@ describe('OpenCode conversation routing', () => {
     })
 
     await Promise.all(['conversation-a', 'conversation-b'].map(id => consume(adapter, {
-      provider: 'opencode-go', model: 'deepseek-v4-flash', sessionId: SessionId(id), messages: [],
+      provider: 'opencode-go', model: 'deepseek-v4-flash', sessionId: brandString<SessionId>(id), messages: [],
     })))
 
     expect(server.headers.map(headers => headers['x-opencode-session']).sort()).toEqual(['conversation-a', 'conversation-b'])
@@ -70,7 +77,7 @@ describe('OpenCode conversation routing', () => {
     })
 
     await consume(adapter, {
-      provider: 'deepseek', model: 'deepseek-flash', sessionId: SessionId('conversation-a'), messages: [],
+      provider: 'deepseek', model: 'deepseek-flash', sessionId: brandString<SessionId>('conversation-a'), messages: [],
     })
 
     expect(server.headers[0]).not.toHaveProperty('x-opencode-session')

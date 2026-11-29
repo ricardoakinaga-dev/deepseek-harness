@@ -8,7 +8,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Use this library to publish browser-side state as stable snapshots without importing React. It provides synchronous or animation-frame subscriptions, Immer draft updates, whole-value replacement, shallow equality, optional `localStorage` persistence, and typed action handles for Slot registrations. The library owns state publication; `ui-renderer` creates selector hooks at the React binding site.
+Use this library to publish browser-side state as stable snapshots without importing React. It provides synchronous or animation-frame subscriptions, Immer draft updates, whole-value replacement, shallow equality that recognizes Maps and Sets from any JavaScript realm, optional `localStorage` persistence, and typed action handles for Slot registrations. The library owns state publication; `ui-renderer` creates selector hooks at the React binding site.
 
 ## Table of Contents
 
@@ -113,7 +113,7 @@ None; the stores neither assemble nor send model requests.
 
 - **Persistence is browser-local** — persisted values use JSON in `localStorage`; non-browser runtimes disable persistence, and the package provides no cross-device synchronization.
 - **Persisted keys must be unique per live scope** — two independently created instances that resolve to the same key share one storage entry; callers own key selection outside framework-managed registration.
-- **Static browser imports remain build input** — the library keeps its third-party ESM imports for the Web shell; independent consumers provide the package's development dependencies according to the Client dependency rules.
+- **Static browser imports remain build input** — the library keeps its third-party ESM imports for the Web shell; independent consumers provide the package's development dependencies according to the [Client dependency rules](../AGENTS.md#dependency-declaration). The build defaults to production; `NODE_ENV=development` enables development checks. Wholesale `set()` freezes snapshots only outside production; `update()` retains Immer's automatic freezing.
 
 <a id="dev-note"></a>
 ### Dev Note

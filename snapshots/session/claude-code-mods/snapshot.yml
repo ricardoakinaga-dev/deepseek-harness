@@ -6,5 +6,7 @@ recording: live
 header:
   class: claude-code-mods
   pin: true
+  systemPromptSource: tool-call-turn
+  toolSchemasSource: tool-call-turn
 workspace:
   final: true

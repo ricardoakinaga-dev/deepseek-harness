@@ -25,7 +25,7 @@ Use `dsh-tool-fs-search` to give models `glob` file discovery and `grep` content
 <a id="use-this-package"></a>
 ## Use this package
 
-Searches use the Session's current working directory, including changes made with `working_directory`.
+Searches use the Session's current working directory, including a directory entered through a Host operation such as worktree creation.
 
 Mount the tools after a `ctx.subprocess` backend; no host `rg` install is needed, and no filesystem provider is required. The model then gets file discovery ordered with non-ignored paths first and line-oriented content search, each bounded and timeout-guarded.
 
@@ -48,11 +48,13 @@ A subprocess backend, then the tools; the spill backend is optional and makes ca
 | Tool | Arguments | Behavior |
 |---|---|---|
 | `glob` | `pattern`, `path?`, `include_ignored?`, `exclude?` | Finds files whose paths match a glob pattern, respecting ignore rules and hidden-file filtering unless explicitly included, always excluding VCS metadata; a pattern with no `/` matches basenames at any depth, so `*` matches the whole tree; normal results stay modification-time ordered; explicit inclusion labels ignored paths and places them after non-ignored paths |
-| `grep` | `pattern`, `path?`, `include?` | Searches file contents with a ripgrep regex and returns matches grouped by file as `Line N: <preview>`; `include` is one positive glob filter, with comma-separated lists and negated values rejected up front |
+| `grep` | `pattern`, `path?`, `include?` | Searches file contents with a ripgrep regex and returns matches grouped by file as `Line N: <preview>`; omitted or exact empty `include` applies no file filter; otherwise `include` is one positive glob, with whitespace-only values, comma-separated lists, and negated values rejected up front |
 
 `include_ignored: true` includes hidden and ignored files; its default is `false`. `exclude` accepts up to 32 positive ripgrep globs totaling at most 8192 UTF-8 bytes, without NUL or a leading `!`. Exclusions apply in either mode and take precedence over the match pattern. Callers choose generated-directory exclusions, such as `**/node_modules/**`, `**/.next/**`, or `**/venv/**`; the tool has no built-in generated-directory list. `.gitignore` rules also apply outside Git repositories. Ignore-file exclusions and caller exclusions preserve the complete-result spill and inline sampling behavior.
 
 Routine budgets stay out of the model-facing schema: a model that needs surrounding context reads the matched file with `read`, and one that needs later results follows the returned spill locator's retrieval hint.
+
+Both tools opt into concurrent scheduling with sibling parallel-safe calls. A search records no file observation, over-cap spilling runs in the model-ordered post-execute phase, and working-directory recovery is serialized per Session by the working-directory service.
 
 ### Configuration
 
@@ -78,7 +80,7 @@ Node deployments receive the `@vscode/ripgrep` platform package on supported mac
 
 ### Failures and recovery
 
-Search failures carry the package-owned codes `SEARCH_INVALID_PATTERN` (ripgrep rejected the regex or glob), `SEARCH_FAILED` (a failed launch, inaccessible target, signal kill, or malformed `--json` output), `SEARCH_RAW_OUTPUT_OVERFLOW` (raw output over the cap), and `SEARCH_ABORTED` (cooperative timeout or caller cancellation). Exit 0 is success with results and exit 1 is a successful empty search; model argument mistakes stay ordinary tool argument errors.
+Search failures carry the package-owned codes `SEARCH_INVALID_PATTERN` (ripgrep rejected the regex or glob), `SEARCH_FAILED` (a failed launch, inaccessible target, signal kill, or malformed `--json` output), `SEARCH_RAW_OUTPUT_OVERFLOW` (raw output over the cap), and `SEARCH_ABORTED` (cooperative timeout or caller cancellation). Exit 0 is success with results and exit 1 is a successful empty search; model argument mistakes throw `ToolArgsError` with `INVALID_ARGS`.
 
 -----
 
@@ -107,9 +109,26 @@ Local workspace discovery is naturally a process-backed `rg` workflow, and putti
 
 ### How a search runs
 
-Each call resolves the packaged binary (`@vscode/ripgrep`, or the executable's `-rg` sidecar in a pkg single-file runtime), prepends `--no-config` so a host `RIPGREP_CONFIG_PATH` cannot inject a `--pre` preprocessor into the unconfined spawn, and passes every model-controlled value as a plain argv element — no shell layer exists, so no quoting applies. Collect-mode budgets bound complete discovery stdout and a stderr tail; a lossy discovery read fails as `SEARCH_RAW_OUTPUT_OVERFLOW` rather than parsing a silently-partial stream. Ignore classification consumes an unsorted stdout pipe, retains only discovered candidates, and bounds its pending line by the longest candidate. Longer unrelated lines are discarded through their newline. Stream failures terminate and join the child. The tools never read a raw spill path.
+Without an explicit `path`, `glob` prunes unrelated subtrees in its pattern-filtered pass for patterns such as `packages/core/src/*.ts` when every directory component is a plain relative name outside VCS metadata. Ordered ripgrep globs exclude the tree, admit directories with the prefix's distinct names, then apply the original file pattern. Same-named directories elsewhere may also be traversed, but only the original pattern admits files. The added arguments are capped at 8 KiB; larger sets use the original traversal. The search root, path separators, symlink handling, matching, and modification-time ordering stay unchanged; other patterns retain the original traversal.
 
-Normal glob intersects the pattern-filtered listing with a second listing that has no positive glob, because ripgrep positive globs override ignore rules and hidden-file filtering. Both foreground processes settle before return and share the call signal; the combined stdout is bounded by `rawOutputMaxBytes`, with the second listing receiving only the remaining bytes. If the first listing exhausts the budget, the auxiliary listing does not start and the call fails explicitly. Explicit ignored-file inclusion adds a streamed classification pass that retains only discovered candidates; discovery and retained classification each stay within the cap. The listings observe the workspace at different instants, so concurrent file changes can omit a path; discovery is not an atomic filesystem snapshot.
+Each call resolves and starts the packaged binary through the shared [ripgrep library](../../util/ripgrep/README.md), which prepends `--no-config` to prevent configuration-driven preprocessors. Model-controlled values remain plain argv elements without shell quoting. Collect-mode budgets bound complete stdout and a stderr tail; a lossy stdout read fails as `SEARCH_RAW_OUTPUT_OVERFLOW` rather than parsing a silently-partial stream. Ignore classification consumes an unsorted stdout pipe, retains only discovered candidates, and bounds its pending line by the longest candidate. Longer unrelated lines are discarded through their newline. Stream failures terminate and join the child. The tools never read a raw spill path.
+
+Normal glob intersects the pattern-filtered listing with a second listing that has no positive glob, because ripgrep positive globs override ignore rules and hidden-file filtering. Both foreground processes settle before return and share the resolved working directory and call signal; the combined stdout is bounded by `rawOutputMaxBytes`, with the second listing receiving only the remaining bytes. If the first listing exhausts the budget, the auxiliary listing does not start and the call fails explicitly. Explicit ignored-file inclusion adds a streamed classification pass that retains only discovered candidates; discovery and retained classification each stay within the cap. The listings observe the workspace at different instants, so concurrent file changes can omit a path; discovery is not an atomic filesystem snapshot.
+
+### Native-mode benchmark
+
+After `pnpm run build`, compile the package-local diagnostic with external runtime dependencies, then run it under plain Node:
+
+```sh
+cd packages/fs/tool-fs-search
+node --input-type=module <<'JS'
+import { build } from 'tsdown';
+await build({ config: false, tsconfig: false, dts: false, entry: 'tests/glob-native.perf.ts', outDir: 'tests/.dsh-build', clean: false, deps: { neverBundle: [/^[^./]/] } });
+JS
+node tests/.dsh-build/glob-native.perf.mjs
+```
+
+The diagnostic creates 20,000 unrelated files and six matches, then measures five `ctx.tools.execute()` calls through the native root registry with a real Agent, working-directory service, and local subprocess backend. It reports raw timings, the median, and a hash of the complete value, text, and presentation metadata. `--plugin <built-module>` selects another search-package revision; `--workspace <directory>` opts into a read-only existing workspace instead of the synthetic tree. Setup, model generation, UI, and Session persistence are excluded; there is no timing threshold.
 
 ### Two budgets, two artifacts
 
@@ -140,7 +159,7 @@ Read these pages when the package-level contract is not enough. They move from t
 
 #### What the model sees
 
-At assembly time, each section checks `ctx.tools.get(name, scope)` and renders only while its tool is visible. The grep paragraph includes its read follow-up sentence only while read is visible. The original text and section order stay unchanged for the same supported tool set, including PTC capabilities behind `run_code`. This scope-dependent text selection applies to system-prompt sections. Tool schema descriptions remain registration-time text and do not name other tools.
+Each section is the tool's `guidance`, so it renders in every scope that can call the tool, including PTC capabilities behind `run_code`; a scope that restricts the tool omits its section. The grep paragraph always includes its read follow-up sentence. Tool schema descriptions remain registration-time text and do not name other tools.
 
 ##### Glob guidance
 
@@ -156,11 +175,11 @@ Use the grep tool — not shell grep or rg — to search file contents. Use read
 
 #### Token effect
 
-Guidance cost follows the visible tools; the required sampling choice selects one glob variant.
+Guidance cost follows the tools the scope can call, so a restriction removes the restricted tool's paragraph; the required sampling choice selects one glob variant.
 
 #### KV Cache effect
 
-Prefix-stable while the visible tool set, plugin scope, sampling choice, and guidance text are unchanged. Restrictions, activation, disposal, or changing the choice may invalidate reuse from the first changed section.
+Prefix-stable while the registered tools, plugin scope, sampling choice, and guidance text are unchanged. Activation, disposal, or changing the choice may invalidate reuse from the first changed section.
 
 ### Tool schemas
 
@@ -213,6 +232,7 @@ These limits define when the search tools are a poor fit or need special operati
 
 - **Search and file access have no shared-workspace proof** — returned paths are follow-up-readable only when the workdir and filesystem root denote the same workspace; the package performs no runtime cross-service validation.
 - **The packaged binary is fixed at dependency version** — Node deployments use the version selected by `@vscode/ripgrep`; Python single-file runtimes copy that target-native version into the required `-rg` sidecar. An unsupported platform or a corrupted installation fails with `SEARCH_FAILED`, while the Python runtime package rejects a missing sidecar before launch. Remote or virtual filesystems need a co-located workspace or another search consumer.
+- **Directory wildcards retain workspace traversal** — patterns such as `src/**/*.ts` do not narrow the traversal root automatically; supply an explicit `path` to constrain them.
 - **The schemas expose one bounded page** — offset pagination, case-mode switches, alternate output modes, and provider-backed discovery remain outside this package; capped complete output requires a spill backend.
 - **Sampling, when enabled, groups by first path segment beneath the search root only** — an over-cap `glob` page balances across those top-level entries, so a result concentrated deeper is still shown unevenly below that level; recursive balancing is deferred.
 

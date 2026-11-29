@@ -10,7 +10,7 @@ import {
   joinAssistantStreamText, createUserMessage, LlmAdapter, resolveRetryPolicy,
   type GenerateOptions, type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-workspace'
@@ -86,9 +86,10 @@ async function openWorld(scenario: 'question' | 'failure') {
   })
   const cwd = join(scaffold.workspaceCwd, 'workspace')
   await mkdir(cwd)
+  const agentPreset = scaffold.ctx.agentPresets.defaultId
   const owner: AgentHandle = await scaffold.ctx.agents.create({
     sessionId: OWNER,
-    meta: { cwd, agentPreset: scaffold.ctx.agentPresets.defaultId },
+    meta: { cwd, ...agentPreset === undefined ? {} : { agentPreset } },
     agentOptions: { provider: PROVIDER, model: 'status' },
     setup: agentCtx => scaffold.ctx.agentPresets.mount(agentCtx).then(() => undefined),
   })
@@ -191,7 +192,7 @@ describe('web e2e: waiting and failed activity without assistant prose', () => {
     const { scaffold, owner, adapter, page, events, tripwire } = world
     const started = await scaffold.ctx.subagents.startActivation({
       provider: 'spawn', label: CHILD_LABEL, delivery: 'parent', signal: new AbortController().signal,
-      request: { parent: owner.agent, prompt: [{ type: 'text', text: 'Run the delegated activity case.' }] },
+      parent: owner.agent, prompt: [{ type: 'text', text: 'Run the delegated activity case.' }],
     })
     const childId = started.childId
     await expect.poll(() => events(childId).filter(event => event.type === 'turn/end').length, { timeout: 10_000 }).toBe(1)

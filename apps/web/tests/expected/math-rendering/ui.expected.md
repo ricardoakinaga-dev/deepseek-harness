@@ -1,8 +1,6 @@
 - banner:
   - navigation "Session hierarchy": Math rendering
-  - group "Session activity":
-    - text: not running ·
-    - time: "Last recorded: turn ended, {{duration}} ago"
+  - button "Session panel"
   - button "More actions"
   - button "Open right sidebar"
   - tablist:
@@ -22,7 +20,6 @@
   - text: .
 - math: π 4 < θ < π 2
 - math: θ ∈ ( π 4 , π 2 ) . (1)
-- math: α + β γ
 - table:
   - rowgroup:
     - row "Symbol Value":

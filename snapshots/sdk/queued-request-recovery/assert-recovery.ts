@@ -73,18 +73,20 @@ export function assertCanonicalSubagentFinal(result: RunResult, childLog: string
   assert.deepEqual(child.filter(event => event.type === 'turn/end').map(event => event.data.reason), [{ kind: 'completed' }])
   if (mode === 'continuable') {
     assert.equal(sends.length, 1, 'child must send progress once without sending its final twice')
-    const args = JSON.parse(sends[0]!.data.arguments) as { agent_id: string; message: string }
-    assert.equal(args.agent_id, result.sessionId)
+    const args = JSON.parse(sends[0]!.data.arguments) as { agent: string; message: string }
+    assert.equal(args.agent, 'lead')
     assert.equal(args.message, 'PROGRESS_ONLY')
     assert.equal(progress.length, 1, 'parent must receive exactly one child progress message')
     assert.ok(textOf(progress[0]!.data).includes('PROGRESS_ONLY'))
     assert.ok(!textOf(progress[0]!.data).includes(finalText), 'progress must not duplicate the canonical final')
-    const task = child.find(event => event.type === 'user/message' && event.data.source.kind === 'user')
+    const task = child.find(event => event.type === 'user/message'
+      && textOf(event.data).includes('Send PROGRESS_ONLY to your parent'))
     assert.ok(task?.type === 'user/message')
     const guidance = textOf(task.data)
-    assert.ok(guidance.includes('delivered to your parent automatically when you finish'))
-    assert.ok(guidance.includes('Do not send a second copy of your final result.'))
-    assert.ok(guidance.includes(JSON.stringify(result.sessionId)), 'child guidance must name its actual parent')
+    assert.ok(guidance.includes('Your final answer is delivered automatically'))
+    assert.ok(guidance.includes('The parent does not receive your full transcript'))
+    const header = JSON.parse(childLog.split('\n', 1)[0]!) as { parentSession: string }
+    assert.equal(header.parentSession, result.sessionId, 'child must belong to the actual parent')
   } else {
     assert.equal(sends.length, 0)
     assert.equal(progress.length, 0)

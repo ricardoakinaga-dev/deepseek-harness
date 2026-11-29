@@ -1,6 +1,6 @@
 /** Package-private exact Session fold for historical preset names. */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionCreationBaseline, SessionEvent } from '@deepseek-ai/dsh-session'
 
 /** Failure reporter bound to the lease that owns the failed read. */
@@ -43,7 +43,7 @@ const registryKey = Symbol.for('@deepseek-ai/dsh-permission-presets/preset-histo
 
 /** Provider and companion entrypoints are bundled separately, so store their fold in the Cordis root. */
 function registryFor(ctx: Context): Registry {
-  const root = ctx.root
+  const root = ctx[Context.root]
   let registry = Reflect.get(root, registryKey) as Registry | undefined
   if (registry === undefined) {
     registry = { entries: new WeakMap<Session, Entry>() } satisfies Registry

@@ -1,6 +1,6 @@
 /** Package-private exact Session fold for approval reads and audit checks. */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionCreationBaseline, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ApprovalPolicy } from './index.ts'
 import type { ApprovalOutcome, ApprovalRequestId } from './types.ts'
@@ -57,7 +57,7 @@ const APPROVAL_POLICIES: readonly string[] = ['ask', 'never']
 
 /** Provider and companion entrypoints are bundled separately, so store their fold in the Cordis root. */
 function registryFor(ctx: Context): Registry {
-  const root = ctx.root as Context & RegistryHost
+  const root = ctx[Context.root] as Context & RegistryHost
   let registry = root[registryKey]
   if (registry === undefined) {
     registry = { entries: new WeakMap<Session, Entry>() } satisfies Registry

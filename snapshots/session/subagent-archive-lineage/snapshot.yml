@@ -1,0 +1,11 @@
+version: 1
+scenario: subagent-archive-lineage
+profile: headless
+composition: default
+recording: authored
+header:
+  class: default
+  systemPromptSource: tool-call-turn
+  toolSchemasSource: tool-call-turn
+workspace:
+  final: true

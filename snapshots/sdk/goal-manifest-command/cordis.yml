@@ -1,0 +1,19 @@
+- id: skill-filesystem
+  config:
+    includeDefaultRoots: false
+
+- id: session-persistence-jsonl
+  config:
+    root: !!js dshHomePath('sessions')
+    compression: none
+
+- id: session-title-llm
+  disabled: true
+
+- insert:
+    - id: snapshot-clock
+      name: '../desktop-context/clock.mjs'
+
+- id: time-context
+  config:
+    timeZone: UTC

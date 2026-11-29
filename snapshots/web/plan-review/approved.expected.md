@@ -4,6 +4,7 @@
     - text: not running ·
     - time: "Last recorded: turn ended, {{duration}} ago"
   - text: Standard mode
+  - button "Session panel"
   - button "More actions"
   - tablist:
     - tab "Chat" [selected]

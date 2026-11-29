@@ -12,11 +12,14 @@
   en: cc03e6b75206661b
   zh: 99e41f4143198352
 /deepseek-ai-dsh/profiles:
-  en: 523477a093beb0c2
-  zh: f88ea21e5fbea969
+  en: 85171337ac2fb2ff
+  zh: 705a4eef97d9b519
 /deepseek-ai-dsh/optional-overlays:
-  en: 1df14a859204b9f4
-  zh: 711e4ee96ccd7a5a
+  en: bedb55bd3a80599c
+  zh: a381da5cd5db885b
+/deepseek-ai-dsh/installed-payload:
+  en: 69df604b94eb026b
+  zh: 4b01371ece4e2543
 /deepseek-ai-dsh/runtime-identity:
   en: 21e84bed6a817199
   zh: f60439ef1317f8a5

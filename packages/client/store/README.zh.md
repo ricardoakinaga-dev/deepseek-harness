@@ -8,7 +8,7 @@ kind: "package-library"
 
 ## 概述
 
-使用本库可在不导入 React 的情况下，把浏览器侧状态发布为稳定快照。本库提供同步或 animation-frame 订阅、Immer 草稿更新、整体替换、浅比较、可选的 `localStorage` 持久化，以及供 Slot 注册使用的类型化 action handle。本库负责状态发布；`ui-renderer` 在 React 绑定位置创建 selector hook。
+供 Client 控制器与 renderer 适配器共用的不依赖 React 的 observable 和快照存储基础原语。本包负责同步与 animation-frame 发布、基于 Immer 的更新、能识别任一 JavaScript Realm 中 Map 与 Set 的浅比较，以及可选的浏览器持久化；React 钩子的构造仍属于 `@deepseek-ai/dsh-client-ui-renderer`。当 Client 状态必须在不依赖 React 的情况下发布稳定快照时，请使用它。
 
 ## 目录
 
@@ -111,9 +111,10 @@ instance.actions.increment()
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **持久化仅限浏览器本地**——持久化值使用 `localStorage` 中的 JSON；非浏览器运行时会禁用持久化，本包也不提供跨设备同步。
-- **持久化 key 必须在每个 live scope 中唯一**——两个独立创建且解析到同一 key 的 instance 会共享一个存储条目；框架管理的注册之外由调用方负责选择 key。
-- **静态浏览器导入仍是构建输入**——本库保留供 Web shell 使用的第三方 ESM 导入；独立消费方按照 Client 依赖规则提供本包的开发依赖。
+- **持久化仅限浏览器本地**——持久化存储使用 `localStorage` 中的 JSON；非浏览器运行时会禁用持久化，本包也不提供跨设备同步。
+- **每个活动作用域的持久化键必须唯一**——两个各自创建却解析到同一个键的实例共享同一条存储记录。未使用框架管理注册时，调用方负责选择键。
+- **Web 壳构建输入**——静态 ESM 为 Vite 保留第三方导入；独立消费方自行提供开发依赖（[依赖规则](../AGENTS.md#dependency-declaration)）。构建默认为生产模式；`NODE_ENV=development` 启用开发检查。整份替换的 `set()` 仅在非生产模式冻结快照；`update()` 保留 Immer 的自动冻结。
+
 
 <a id="dev-note"></a>
 ### 开发备注

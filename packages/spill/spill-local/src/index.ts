@@ -14,7 +14,8 @@ import { createReadStream } from 'node:fs'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
-import { SpillLocator, SpillStore } from '@deepseek-ai/dsh-spill'
+import { type SpillLocator, SpillStore } from '@deepseek-ai/dsh-spill'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SaveTextSpill, SpillRef } from '@deepseek-ai/dsh-spill'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-session'
@@ -190,7 +191,7 @@ export class LocalSpillStore extends SpillStore {
         })
         input.signal?.throwIfAborted()
         session.append('spill/artifact', {
-          source: input.source, locator: SpillLocator(saved.path), attachment,
+          source: input.source, locator: brandString<SpillLocator>(saved.path), attachment,
         })
       } finally {
         await new Promise<undefined>((resolve) => {
@@ -204,7 +205,7 @@ export class LocalSpillStore extends SpillStore {
       }
     }
     return {
-      locator: SpillLocator(saved.path),
+      locator: brandString<SpillLocator>(saved.path),
       bytes: saved.bytes,
       retrievalHint: 'Use read with offset/limit, or grep this path to search within it.',
     }

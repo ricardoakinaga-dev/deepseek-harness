@@ -1,11 +1,12 @@
 import { imageOffloadProjection } from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { ToolCallId , createMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { type ToolCallId, createMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import SessionStore, {
   Session,
-  SessionId,
+  type SessionId,
   SessionSeq,
 } from '@deepseek-ai/dsh-session'
 import type { SurfaceEvent } from '@deepseek-ai/dsh-session'
@@ -50,7 +51,7 @@ function appendToolStep(
   extra: Record<string, unknown> = {},
   toolName = 'bash',
 ): number {
-  const callId = ToolCallId(call)
+  const callId = brandString<ToolCallId>(call)
   session.append('turn/start', {
     turn,
   })
@@ -82,7 +83,7 @@ function appendToolStep(
 
 describe('tool-result pruning configuration', () => {
   it('preserves a logged image offload when pruning the same result later', () => {
-    const session = Session.create(SessionId('prune-offloaded'), undefined, undefined, undefined, [imageOffloadProjection])
+    const session = Session.create(brandString<SessionId>('prune-offloaded'), undefined, undefined, undefined, [imageOffloadProjection])
     const seq = appendToolStep(session, 1, 'shot', [
       { type: 'text', text: 'x'.repeat(200) },
       { type: 'image', attachment: {
@@ -95,7 +96,7 @@ describe('tool-result pruning configuration', () => {
     const replacement = session.snapshotEvents().at(-1)!
     expect(replacement.type).toBe('tool/result')
     expect(JSON.stringify(session.deriveEventMessage(replacement))).toContain('"offloaded":true')
-    expect(JSON.stringify(Session.create(SessionId('restored-offloaded'), session.snapshotEvents(), undefined, undefined, [imageOffloadProjection]).deriveMessages())).toContain('"offloaded":true')
+    expect(JSON.stringify(Session.create(brandString<SessionId>('restored-offloaded'), session.snapshotEvents(), undefined, undefined, [imageOffloadProjection]).deriveMessages())).toContain('"offloaded":true')
     expect(JSON.stringify(session.eventAt(SessionSeq(seq)))).not.toContain('offloaded')
   })
 
@@ -155,7 +156,7 @@ describe('ToolResultPruner content transform', () => {
     const reasoning: ContentBlock = { type: 'reasoning', text: 'private-rich-block' }
     const call: ContentBlock = {
       type: 'tool-call',
-      id: ToolCallId('nested'),
+      id: brandString<ToolCallId>('nested'),
       name: 'nested',
       arguments: '{}',
     }
@@ -189,7 +190,7 @@ describe('ToolResultPruner content transform', () => {
 
 describe('ToolResultPruner session transaction', () => {
   it('prunes a stable snapshot, preserves all data, and cites the replaced result', () => {
-    const session = Session.create(SessionId('preserve'))
+    const session = Session.create(brandString<SessionId>('preserve'))
     const originalSeq = appendToolStep(session, 1, 'one', [{
       type: 'text',
       text: 'x'.repeat(100),
@@ -207,7 +208,7 @@ describe('ToolResultPruner session transaction', () => {
     expect(result.pruned).toHaveLength(1)
     expect(result.charsRemoved).toBeGreaterThan(0)
     const entry = result.pruned[0]!
-    expect(entry).toMatchObject({ originalSeq, callId: ToolCallId('one'), charsBefore: 100 })
+    expect(entry).toMatchObject({ originalSeq, callId: brandString<ToolCallId>('one'), charsBefore: 100 })
     expect(entry.charsAfter).toBeLessThanOrEqual(50)
 
     const original = session.snapshotEvents()[originalSeq]!
@@ -227,9 +228,9 @@ describe('ToolResultPruner session transaction', () => {
         step: 1,
         isError: true,
         message: {
-          source: { kind: 'tool', callId: ToolCallId('one') },
+          source: { kind: 'tool', callId: brandString<ToolCallId>('one') },
           role: 'tool',
-          toolCallId: ToolCallId('one'),
+          toolCallId: brandString<ToolCallId>('one'),
           isError: true,
         },
         error: { name: 'ExitError', code: 'EXIT_1' },
@@ -255,7 +256,7 @@ describe('ToolResultPruner session transaction', () => {
   })
 
   it('prunes multiple results, skips short ones, and converges in one pass', () => {
-    const session = Session.create(SessionId('multiple'))
+    const session = Session.create(brandString<SessionId>('multiple'))
     appendToolStep(session, 1, 'a', [{ type: 'text', text: 'A'.repeat(100) }])
     appendToolStep(session, 2, 'b', [{ type: 'text', text: 'short' }])
     appendToolStep(session, 3, 'c', [{ type: 'text', text: 'C'.repeat(80) }])
@@ -265,7 +266,7 @@ describe('ToolResultPruner session transaction', () => {
     const prune = service()
     const first = prune.pruneSession(session)
     const second = prune.pruneSession(session)
-    expect(first.pruned.map(entry => entry.callId)).toEqual([ToolCallId('a'), ToolCallId('c')])
+    expect(first.pruned.map(entry => entry.callId)).toEqual([brandString<ToolCallId>('a'), brandString<ToolCallId>('c')])
     expect(first.charsRemoved).toBe(
       first.pruned.reduce((sum, entry) => sum + entry.charsBefore - entry.charsAfter, 0),
     )
@@ -273,25 +274,25 @@ describe('ToolResultPruner session transaction', () => {
   })
 
   it('never prunes results of exempt tools named by their surface tool call', () => {
-    const session = Session.create(SessionId('exempt'))
+    const session = Session.create(brandString<SessionId>('exempt'))
     appendToolStep(session, 1, 'skill-load', [{ type: 'text', text: 'S'.repeat(100) }], {}, 'skill')
     appendToolStep(session, 2, 'shell', [{ type: 'text', text: 'B'.repeat(100) }])
     session.append('turn/start', {
       turn: 3,
     })
-    expect(service().pruneSession(session).pruned.map(entry => entry.callId)).toEqual([ToolCallId('shell')])
+    expect(service().pruneSession(session).pruned.map(entry => entry.callId)).toEqual([brandString<ToolCallId>('shell')])
 
-    const unprotected = Session.create(SessionId('unprotected'))
+    const unprotected = Session.create(brandString<SessionId>('unprotected'))
     appendToolStep(unprotected, 1, 'skill-load', [{ type: 'text', text: 'S'.repeat(100) }], {}, 'skill')
     unprotected.append('turn/start', {
       turn: 2,
     })
     expect(service({ ...SMALL, exemptTools: [] }).pruneSession(unprotected).pruned.map(entry => entry.callId))
-      .toEqual([ToolCallId('skill-load')])
+      .toEqual([brandString<ToolCallId>('skill-load')])
   })
 
   it('prunes a result whose tool call is no longer on the surface', () => {
-    const session = Session.create(SessionId('orphan-call'))
+    const session = Session.create(brandString<SessionId>('orphan-call'))
     session.append('turn/start', {
       turn: 1,
     })
@@ -314,18 +315,18 @@ describe('ToolResultPruner session transaction', () => {
       turn: 1,
       step: 1,
       message: createToolResultMessage({
-        callId: ToolCallId('orphan'),
+        callId: brandString<ToolCallId>('orphan'),
         content: [{ type: 'text', text: 'O'.repeat(100) }],
         isError: false,
       }),
     }, { surfaceOp: 'append' })
     session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    expect(service().pruneSession(session).pruned.map(entry => entry.callId)).toEqual([ToolCallId('orphan')])
+    expect(service().pruneSession(session).pruned.map(entry => entry.callId)).toEqual([brandString<ToolCallId>('orphan')])
   })
 
   it('replays to the identical pruned model messages', () => {
-    const session = Session.create(SessionId('replay'))
+    const session = Session.create(brandString<SessionId>('replay'))
     appendToolStep(session, 1, 'a', [{ type: 'text', text: 'A'.repeat(100) }])
     session.append('turn/start', {
       turn: 2,

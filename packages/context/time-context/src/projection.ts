@@ -164,7 +164,12 @@ function validateReading(state: TimeContextProjection, event: SessionEvent<'user
     || typeof blockText !== 'string') {
     throw new Error('time-context messages must contain exactly one text block')
   }
-  const match = READING.exec(blockText)
+  const open = '<system-reminder>\n'
+  const close = '\n</system-reminder>'
+  const body = blockText.startsWith(open) && blockText.endsWith(close)
+    ? blockText.slice(open.length, -close.length)
+    : blockText
+  const match = READING.exec(body)
   if (match === null) throw new Error('time-context message does not match the durable reading format')
   const turn = Number(match[1])
   const step = Number(match[2])
@@ -193,7 +198,7 @@ function validateReading(state: TimeContextProjection, event: SessionEvent<'user
     || section === undefined
     || Object.keys(section).length !== 2
     || section.name !== SOURCE_NAME
-    || section.text !== blockText) {
+    || section.text !== body) {
     throw new Error('time-context source must carry only the exact snapshot text, not request authority')
   }
   const browserContext = deriveBrowserTimeZoneContextFromInputs(state.browserTimeZoneInputs)

@@ -5,6 +5,7 @@
     - time: "Last recorded: turn ended, {{duration}} ago"
     - text: "· Recorded failure: AUTH"
   - text: Standard mode
+  - button "Session panel"
   - button "More actions"
   - button "Open right sidebar"
   - tablist:
@@ -14,7 +15,8 @@
 - text: Reply with a one-sentence description of event sourcing, then stop. {{clock}}
 - button "Copy"
 - status: Failed
-- button "Failed" [disabled]
+- button "Failed" [disabled] [expanded]
+- button "Injected context"
 - status:
   - text: This turn failedAPI key is invalid
   - code: AUTH

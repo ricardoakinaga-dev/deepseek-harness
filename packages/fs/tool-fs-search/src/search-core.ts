@@ -20,10 +20,11 @@
  * @module @deepseek-ai/dsh-tool-fs-search/search-core
  */
 
-import { existsSync } from 'node:fs'
-import { isAbsolute, join, parse, relative, sep } from 'node:path'
+import { isAbsolute, relative, sep } from 'node:path'
 import { addAbortSignal, type Readable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
+import { spawnRipgrep } from '@deepseek-ai/dsh-util-ripgrep'
+export { resolveRgPath } from '@deepseek-ai/dsh-util-ripgrep'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { ItemRetainer, TextRetainer } from '@deepseek-ai/dsh-output-retention'
 import type { RetainedItems } from '@deepseek-ai/dsh-output-retention'
@@ -156,8 +157,6 @@ function completeStdout(toolName: string, stdout: SubprocessOutputRead, rawOutpu
   )
 }
 
-let rgPathPromise: Promise<string> | undefined
-
 /** Retain candidate paths only; an unrelated line never buffers beyond the longest candidate. */
 async function selectCandidateLines(stdout: Readable, candidates: ReadonlySet<string>): Promise<string> {
   let maxLength = 0
@@ -188,33 +187,6 @@ async function selectCandidateLines(stdout: Readable, candidates: ReadonlySet<st
   }
   if (!dropping && candidates.has(pending)) selected.add(pending)
   return [...selected].join('\n')
-}
-
-/**
- * The packaged ripgrep binary path, resolved lazily once per process.
- *
- * A single-file runtime uses the executable's `-rg` sidecar because a native
- * helper cannot be spawned from pkg's virtual filesystem. Node-mode builds
- * fall back to the platform package selected by `@vscode/ripgrep`. Resolving
- * at the call boundary keeps a missing or corrupt binary at the first search
- * call as `SEARCH_FAILED`, rather than failing the Loader composition.
- *
- * @returns the packaged binary's absolute path; the memoized promise rejects
- *   when the platform package cannot be resolved.
- */
-export function resolveRgPath(): Promise<string> {
-  rgPathPromise ??= Promise.resolve().then(async () => {
-    const executable = parse(process.execPath)
-    const executableSidecar = process.platform === 'win32'
-      ? join(executable.dir, `${executable.name}-rg.exe`)
-      : `${process.execPath}-rg`
-    if ('pkg' in process && existsSync(executableSidecar)) return executableSidecar
-    const dependency = (await import('@vscode/ripgrep')).rgPath
-    return process.versions.electron === undefined
-      ? dependency
-      : dependency.replace(/\.asar(?=[\\/])/u, '.asar.unpacked')
-  })
-  return rgPathPromise
 }
 
 /**
@@ -253,8 +225,8 @@ export function resolveRgPath(): Promise<string> {
  * @param rawOutputMaxBytes - cap on the complete raw stdout the tool will parse.
  * @param graceMs - the seam's terminate-escalation grace period.
  * @param stderrMaxBytes - cap on the retained stderr diagnostic tail.
- * @param candidates - optional raw paths from a prior capped discovery; stream stdout and retain only exact matches,
- *   with a line buffer bounded by the longest candidate.
+ * @param options - reuse the discovery working directory for an auxiliary pass. With candidates, stream stdout and
+ *   retain only exact matches with a line buffer bounded by the longest candidate.
  * @returns the complete stdout (or selected candidate lines), the zero-result flag, and the resolved workdir.
  */
 export async function runRipgrep(
@@ -265,18 +237,19 @@ export async function runRipgrep(
   rawOutputMaxBytes: number,
   graceMs: number,
   stderrMaxBytes: number,
-  candidates?: ReadonlySet<string>,
+  options?: { workdir?: string; candidates?: ReadonlySet<string> },
 ): Promise<RipgrepRun> {
   if (exec.signal.aborted) {
     throw new SearchError(`${toolName} was aborted before completion (tool timeout or caller cancellation)`, 'SEARCH_ABORTED')
   }
-  const workdir = exec.agent === undefined
+  const candidates = options?.candidates
+  const workdir = options?.workdir ?? (exec.agent === undefined
     ? process.cwd()
-    : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+    : await ctx.workingDirectory.ensure(exec.agent, exec.signal))
   let handle: SubprocessHandle
   try {
-    handle = ctx.subprocess.spawn({
-      argv: [await resolveRgPath(), '--no-config', ...argv],
+    handle = await spawnRipgrep(ctx.subprocess, {
+      argv,
       cwd: workdir,
       stdio: {
         stdin: 'ignore',
@@ -308,11 +281,12 @@ export async function runRipgrep(
     const completed = await Promise.all([handle.done, selected])
     outcome = completed[0]
     selectedText = completed[1]
+    if (selected !== undefined) await handle.waitForExit()
   } catch (error: unknown) {
     if (selected !== undefined) {
       handle.terminate()
       handle.stdout?.destroy()
-      await Promise.allSettled([handle.done, selected])
+      await Promise.allSettled([handle.done, selected, handle.waitForExit()])
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- Cancellation can occur while the pipe and child settle.
       if (exec.signal.aborted) {
         throw new SearchError(`${toolName} was aborted before completion (tool timeout or caller cancellation)`, 'SEARCH_ABORTED')

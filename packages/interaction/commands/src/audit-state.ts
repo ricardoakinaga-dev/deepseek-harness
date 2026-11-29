@@ -3,7 +3,7 @@
  * @module @deepseek-ai/dsh-commands/audit-state
  */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionCreationBaseline, SessionEvent, SessionSeqCursor } from '@deepseek-ai/dsh-session'
 
 /** Folded command lifecycle state for one exact Session. */
@@ -33,7 +33,7 @@ const REGISTRY_KEY = Symbol.for('@deepseek-ai/dsh-commands/command-audit-state')
 
 /** Retrieve the Cordis-root registry shared by separately bundled entrypoints. */
 function sharedRegistry(ctx: Context): SharedCommandAuditRegistry {
-  const root = ctx.root
+  const root = ctx[Context.root]
   const current = Reflect.get(root, REGISTRY_KEY) as SharedCommandAuditRegistry | undefined
   if (current !== undefined) return current
 

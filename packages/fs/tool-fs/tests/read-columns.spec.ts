@@ -5,10 +5,12 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
@@ -26,9 +28,10 @@ describe('bounded read columns', () => {
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'dsh-read-columns-'))
     ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     provideWorkingDirectoryFixture(ctx, dir)
     await ctx.plugin(LocalFileSystem, { cwd: dir })
     await ctx.plugin(FsPolicy)
@@ -44,7 +47,7 @@ describe('bounded read columns', () => {
   function call(name: string, args: object) {
     return executeToolFixture(ctx, {
       signal: new AbortController().signal,
-      callId: ToolCallId(`column-${++callId}`),
+      callId: brandString<ToolCallId>(`column-${++callId}`),
       name, arguments: args, agent: agent as never,
     })
   }
@@ -91,18 +94,20 @@ describe('bounded read columns', () => {
     await writeFile(join(dir, 'file.txt'), 'abc')
     const result = await call('read', { file_path: 'file.txt', column })
     expect(result.isError).toBe(true)
+    expect(result.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
     expect(text(result)).toContain('column must be a positive safe integer')
     expect(text(await call('edit', { file_path: 'file.txt', old_string: 'abc', new_string: 'changed' }))).toContain('file has not been read')
   })
 
   it.each([
-    ['abc', 4, 'out of range'],
-    ['', 2, 'out of range'],
-    ['a😀b', 3, 'splits a UTF-16 surrogate pair'],
-  ])('rejects unavailable columns in %j without authorizing mutation', async (content, column, diagnostic) => {
+    ['abc', 4, 'out of range', { name: 'FsError', code: 'FS_NOT_FOUND' }],
+    ['', 2, 'out of range', { name: 'FsError', code: 'FS_NOT_FOUND' }],
+    ['a😀b', 3, 'splits a UTF-16 surrogate pair', { name: 'ToolArgsError', code: 'INVALID_ARGS' }],
+  ] as const)('rejects unavailable columns in %j without authorizing mutation', async (content, column, diagnostic, info) => {
     await writeFile(join(dir, 'file.txt'), content)
     const result = await call('read', { file_path: 'file.txt', column })
     expect(result.isError).toBe(true)
+    expect(result.error?.info).toEqual(info)
     expect(text(result)).toContain(diagnostic)
     expect(text(await call('write', { file_path: 'file.txt', content: 'changed' }))).toContain('file has not been read')
     expect(await readFile(join(dir, 'file.txt'), 'utf8')).toBe(content)
@@ -122,6 +127,7 @@ describe('bounded read columns', () => {
     await writeFile(join(dir, 'file.txt'), '😀tail')
     const result = await call('read', { file_path: 'file.txt' })
     expect(result.isError).toBe(true)
+    expect(result.error?.info).toEqual({ name: 'FsError', code: 'FS_TOO_LARGE' })
     expect(text(result)).toContain('increase readMaxBytes and retry')
     expect(text(await call('write', { file_path: 'file.txt', content: 'changed' }))).toContain('file has not been read')
     expect(await readFile(join(dir, 'file.txt'), 'utf8')).toBe('😀tail')

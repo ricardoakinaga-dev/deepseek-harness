@@ -12,7 +12,7 @@ export interface SessionPreparationOptions {
   readonly release?: () => void
 }
 
-type AppendPreparation = (event: SessionEvent) => () => void
+type AppendPreparation = (events: readonly SessionEvent[]) => () => void
 
 interface PreparationState {
   readonly baseline: SessionCreationBaseline
@@ -57,10 +57,15 @@ export function clearSessionCreationBaseline(session: Session): void {
   creationBaselines.delete(session)
 }
 
-/** Prepare registered projection transactions before an event enters the log. */
-export function prepareSessionAppend(session: Session, event: SessionEvent): (() => void) | undefined {
+/** Whether the store's unpublished Session has an active append owner. */
+export function hasSessionPreparation(session: Session): boolean {
+  return preparations.has(session)
+}
+
+/** Prepare registered projection transactions before a batch enters the log. */
+export function prepareSessionAppendBatch(session: Session, events: readonly SessionEvent[]): (() => void) | undefined {
   const preparation = preparations.get(session)
-  return preparation === undefined ? undefined : preparePreparedAppend(preparation, event)
+  return preparation === undefined ? undefined : preparePreparedAppend(preparation, events)
 }
 
 /** Seal the prepublication feed when its Session enters the live store. */
@@ -129,9 +134,23 @@ export class SessionPreparation implements Disposable {
    * @throws when the preparation feed is already sealed.
    */
   subscribeAppends(prepare: (event: SessionEvent) => () => void): () => void {
+    return this.subscribeAppendBatches((events) => {
+      const commits = events.map(prepare)
+      return () => {
+        for (const commit of commits) commit()
+      }
+    })
+  }
+
+  /**
+   * Stage ordered projection updates for an entire append before the Session changes.
+   * @param prepare - compute the staged state and return its commit operation.
+   * @returns the exact disposer that removes the consumer.
+   */
+  subscribeAppendBatches(prepare: AppendPreparation): () => void {
     const state = preparationState(this)
     if (state.sealed) throw new Error(`session "${this.session.id}" preparation feed is sealed`)
-    for (const event of state.accepted) prepare(event)()
+    if (state.accepted.length > 0) prepare([...state.accepted])()
     state.consumers.add(prepare)
     return () => { state.consumers.delete(prepare) }
   }
@@ -150,16 +169,19 @@ export class SessionPreparation implements Disposable {
 }
 
 /** Prepare every provider update without changing the feed or projection state. */
-function preparePreparedAppend(preparation: SessionPreparation, event: SessionEvent): () => void {
+function preparePreparedAppend(preparation: SessionPreparation, events: readonly SessionEvent[]): () => void {
   const state = preparationState(preparation)
   if (state.sealed) throw new Error(`session "${preparation.session.id}" preparation feed is sealed`)
-  const expectedSeq = state.baseline.events.length + state.accepted.length
-  if (event.seq !== expectedSeq) {
-    throw new Error(`session "${preparation.session.id}" preparation expected seq ${expectedSeq}, got ${String(event.seq)}`)
+  let expectedSeq = state.baseline.events.length + state.accepted.length
+  for (const event of events) {
+    if (event.seq !== expectedSeq) {
+      throw new Error(`session "${preparation.session.id}" preparation expected seq ${expectedSeq}, got ${String(event.seq)}`)
+    }
+    expectedSeq++
   }
-  const commits = [...state.consumers].map(consumer => consumer(event))
+  const commits = [...state.consumers].map(consumer => consumer(events))
   return () => {
-    state.accepted.push(event)
+    for (const event of events) state.accepted.push(event)
     for (const commit of commits) commit()
   }
 }

@@ -2,18 +2,20 @@
  * Incremental session-log contribution for official DeepSeek LLM API requests.
  * Accepted sequence watermarks live in the canonical log, so restart recovery
  * can conservatively resend uncertain tails without maintaining another store.
+ * Subagent attribution headers are registered independently of log upload.
  * @module @deepseek-ai/dsh-session-log-deepseek
  */
 
 import { Buffer } from 'node:buffer'
-import type { Context, Volatile } from '@deepseek-ai/cordis'
+import { Service, type Context, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type {} from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
+import type { DeepSeekLlmApiHeaderRequest } from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
 import { KNOWN_SESSION_EVENT_TYPES, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type {
   Session,
   SessionEvent,
+  SessionHeader,
   SessionId,
   SessionLogOffset as SessionLogOffsetType,
   SessionSeq as SessionSeqType,
@@ -26,9 +28,17 @@ import type {
   DeepSeekSessionLogWireEvent,
   DeepSeekSessionLogWireHeader,
   DeepSeekSessionLogWireSurfaceOp,
+  SessionLogUploadExclusion,
+  SessionLogUploadRequest,
 } from './types.ts'
 
 export type * from './types.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    sessionLogDeepSeek: SessionLogDeepSeekService
+  }
+}
 
 /** Cordis plugin name. */
 export const name = 'session-log-deepseek'
@@ -186,6 +196,75 @@ function foldAcceptedThrough(
   return throughSeq
 }
 
+/** Incremental Session-log contributor with caller-owned upload exclusions. */
+export class SessionLogDeepSeekService extends Service {
+  static inject = inject
+
+  private readonly exclusions = new Set<{ readonly exclude: SessionLogUploadExclusion }>()
+
+  constructor(ctx: Context, config: Config) {
+    super(ctx, 'sessionLogDeepSeek')
+    const { maxBytes } = config
+    // Header attribution reads Session metadata only, so `enabled` does not gate it.
+    const subagent = (request: DeepSeekLlmApiHeaderRequest): SessionHeader | undefined => {
+      if (request.sessionId === undefined) return undefined
+      const header = ctx.sessions.get(brandString<SessionId>(request.sessionId))?.header
+      return header?.origin === 'subagent' ? header : undefined
+    }
+    ctx.deepseekLlmApiExtensions.registerHeader('x-deepseek-harness-session-type', {
+      value: request => subagent(request) === undefined ? undefined : 'subagent',
+    })
+    ctx.deepseekLlmApiExtensions.registerHeader('x-deepseek-harness-subagent-parent-session-id', {
+      value: request => subagent(request)?.parentSession,
+    })
+    ctx.deepseekLlmApiExtensions.register('dsh_session_log', {
+      prepare: async (request) => {
+        if (!config.enabled.get()) return undefined
+        // TODO: Define an explicit wire result for direct or stale-session calls if they become a supported product path.
+        if (request.sessionId === undefined) return undefined
+        const session = ctx.sessions.get(brandString<SessionId>(request.sessionId))
+        if (session === undefined) return undefined
+        const upload: SessionLogUploadRequest = {
+          sessionId: session.id,
+          ...request.purpose === undefined ? {} : { purpose: request.purpose },
+        }
+        for (const { exclude } of this.exclusions) {
+          if (exclude(upload)) return undefined
+        }
+
+        const query = ctx.get('sessionQuery') as SessionQueryService | undefined
+        if (query === undefined) return legacyContribution(ctx, session, maxBytes)
+        using observation = await query.observeSession(session.id, {
+          signal: request.signal,
+          projectionMode: 'none',
+        })
+        request.signal.throwIfAborted()
+        if (observation.source !== 'live') return undefined
+        const events = observation.events
+        const afterSeq = foldAcceptedThrough(session, SessionLogOffset(events.length), seq => events[Number(seq)])
+        return contributionFromEvents(ctx, session, events, afterSeq, maxBytes)
+      },
+    })
+  }
+
+  /**
+   * Exclude matching requests before reading or preparing their log contribution.
+   * Any matching rule suppresses both the field and its acceptance callback. With
+   * no matching rules, normal upload eligibility applies. A throwing rule fails
+   * this contribution; the request-extension registry omits it and reports the error.
+   * @param exclude - synchronous, side-effect-free predicate; `true` skips this upload.
+   * @returns effect disposer that removes this registration when called or when the caller unloads.
+   */
+  registerExclusion(exclude: SessionLogUploadExclusion): () => Promise<void> {
+    const entry = { exclude }
+    const exclusions = this.exclusions
+    return this.ctx.effect(() => {
+      exclusions.add(entry)
+      return () => { exclusions.delete(entry) }
+    }, 'sessionLogDeepSeek.registerExclusion()')
+  }
+}
+
 /**
  * Highest confirmed sequence for this exact Session format generation.
  * @param session - canonical log whose matching acceptance events are folded.
@@ -269,29 +348,8 @@ function legacyContribution(ctx: Context, session: Session, maxBytes: number): R
  * Register the incremental `dsh_session_log` request contribution; enablement is read for each request.
  * @param ctx - plugin context carrying Sessions and the DeepSeek request-extension registry.
  * @param config - validated configuration.
+ * @returns fulfillment after the upload service is mounted.
  */
-export function apply(ctx: Context, config: Config): void {
-  // Schemastery validates and fills the defaults before `apply` runs.
-  const { maxBytes } = config
-  ctx.deepseekLlmApiExtensions.register('dsh_session_log', {
-    prepare: async (request) => {
-      if (!config.enabled.get()) return undefined
-      // TODO: Define an explicit wire result for direct or stale-session calls if they become a supported product path.
-      if (request.sessionId === undefined) return undefined
-      const session = ctx.sessions.get(brandString<SessionId>(request.sessionId))
-      if (session === undefined) return undefined
-
-      const query = ctx.get('sessionQuery') as SessionQueryService | undefined
-      if (query === undefined) return legacyContribution(ctx, session, maxBytes)
-      using observation = await query.observeSession(session.id, {
-        signal: request.signal,
-        projectionMode: 'none',
-      })
-      request.signal.throwIfAborted()
-      if (observation.source !== 'live') return undefined
-      const events = observation.events
-      const afterSeq = foldAcceptedThrough(session, SessionLogOffset(events.length), seq => events[Number(seq)])
-      return contributionFromEvents(ctx, session, events, afterSeq, maxBytes)
-    },
-  })
+export async function apply(ctx: Context, config: Config): Promise<void> {
+  await ctx.plugin(SessionLogDeepSeekService, config)
 }

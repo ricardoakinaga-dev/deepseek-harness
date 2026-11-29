@@ -6,6 +6,7 @@
  */
 
 import { FsError } from '@deepseek-ai/dsh-fs'
+import { ToolArgsError } from '@deepseek-ai/dsh-tools'
 
 /** Default maximum UTF-16 units returned for a single line (the `readMaxLineLength` config). */
 export const READ_MAX_LINE_LENGTH = 2000
@@ -31,7 +32,7 @@ export interface ReadWindow {
 export interface FileTextLine {
   /** 1-based line number in the file. */
   number: number
-  /** Selected text with any column label and continuation suffix, without its trailing newline. */
+  /** Selected text with any column label and continuation suffix. Slices are detached from larger source chunks. */
   text: string
   /** First selected UTF-16 column when the line starts after column 1. */
   column?: number
@@ -76,14 +77,19 @@ function lineByteSize(line: string, currentLineCount: number): number {
   return Buffer.byteLength(line, 'utf8') + (currentLineCount > 0 ? 1 : 0)
 }
 
+function wantsNextLine(acc: WindowAccumulator, request: ReadWindow): boolean {
+  return !acc.truncatedByBytes && acc.totalLines + 1 >= request.offset && acc.lines.length < request.limit
+}
+
 function consumeLine(acc: WindowAccumulator, rawLine: string, request: ReadWindow): void {
+  const wanted = wantsNextLine(acc, request)
   acc.totalLines += 1
-  if (acc.truncatedByBytes || acc.totalLines < request.offset || acc.lines.length >= request.limit) return
+  if (!wanted) return
 
   const column = acc.totalLines === request.offset ? request.column ?? 1 : 1
   let end = Math.min(rawLine.length, request.maxLineLength)
   if (isHighSurrogate(rawLine.charCodeAt(end - 1)) && isLowSurrogate(rawLine.charCodeAt(end))) end -= 1
-  if (end === 0 && rawLine.length > 0) throw new Error('readMaxLineLength cannot fit the UTF-16 surrogate pair at the requested column')
+  if (end === 0 && rawLine.length > 0) throw new FsError('readMaxLineLength cannot fit the UTF-16 surrogate pair at the requested column', 'FS_TOO_LARGE')
   const prefix = column > 1 ? `(column ${column}) ` : ''
 
   function lineAt(end: number, compact: boolean): FileTextLine {
@@ -120,7 +126,7 @@ function consumeLine(acc: WindowAccumulator, rawLine: string, request: ReadWindo
     }
     if (selected === undefined) {
       if (acc.lines.length === 0) {
-        throw new Error(`readMaxBytes ${request.maxBytes} cannot fit one Unicode character with its column and continuation metadata; increase readMaxBytes and retry`)
+        throw new FsError(`readMaxBytes ${request.maxBytes} cannot fit one Unicode character with its column and continuation metadata; increase readMaxBytes and retry`, 'FS_TOO_LARGE')
       }
       acc.truncatedByBytes = true
       return
@@ -157,7 +163,7 @@ function finish(acc: WindowAccumulator, request: ReadWindow, displayPath: string
  * counted without buffering. Empty lines accept column 1 only. Byte pressure can shorten a
  * slice and compact its continuation hint; a budget too small for one Unicode character plus
  * its metadata fails instead of returning an empty successful window.
- * @param chunks - decoded text chunks in file order; chunk boundaries carry no meaning.
+ * @param chunks - decoded text chunks in file order. Whole chunks may be retained, so supply owned strings.
  * @param request - the resolved window; the caller has already applied its defaults and caps.
  * @param displayPath - the caller-facing path used in the offset-out-of-range error.
  * @returns the numbered window lines, the total line count seen, and the byte-cap truncation flag.
@@ -175,18 +181,20 @@ export async function buildWindow(
   let lastUnit = Number.NaN
   let precedingUnit = Number.NaN
 
-  function appendToLineBuffer(segment: string): void {
-    if (segment.length === 0) return
-    const number = acc.totalLines + 1
-    const skip = number === request.offset ? (request.column ?? 1) - 1 : 0
-    const start = Math.max(0, skip - lineLength)
-    if (number >= request.offset && acc.lines.length < request.limit && !acc.truncatedByBytes
-      && start < segment.length && lineBuffer.length < lineBufferCap) {
-      if (lineBuffer.length === 0) precedingUnit = start > 0 ? segment.charCodeAt(start - 1) : lastUnit
-      lineBuffer += segment.slice(start, start + lineBufferCap - lineBuffer.length)
+  let lineHasSlice = false
+
+  function appendToLineBuffer(chunk: string, start: number, end: number): void {
+    if (start === end) return
+    const skip = acc.totalLines + 1 === request.offset ? (request.column ?? 1) - 1 : 0
+    const first = start + Math.max(0, skip - lineLength)
+    const stop = Math.min(end, first + lineBufferCap - lineBuffer.length)
+    if (stop > first && wantsNextLine(acc, request)) {
+      if (lineBuffer.length === 0) precedingUnit = first > start ? chunk.charCodeAt(first - 1) : lastUnit
+      lineBuffer += chunk.slice(first, stop)
+      lineHasSlice ||= first !== 0 || stop !== chunk.length
     }
-    lineLength += segment.length
-    lastUnit = segment.charCodeAt(segment.length - 1)
+    lineLength += end - start
+    lastUnit = chunk.charCodeAt(end - 1)
   }
 
   function flushLine(): void {
@@ -197,11 +205,15 @@ export async function buildWindow(
         throw new FsError(`column ${column} is out of range for line ${request.offset} of "${displayPath}" (${length} UTF-16 units)`, 'FS_NOT_FOUND')
       }
       if (column > 1 && isHighSurrogate(precedingUnit) && isLowSurrogate(lineBuffer.charCodeAt(0))) {
-        throw new Error(`column ${column} splits a UTF-16 surrogate pair on line ${request.offset} of "${displayPath}"`)
+        throw new ToolArgsError([`column ${column} splits a UTF-16 surrogate pair on line ${request.offset} of "${displayPath}"`])
       }
     }
-    consumeLine(acc, lineBuffer.slice(0, Math.max(0, length - column + 1)), request)
+    // Copy a bounded slice so keeping the result cannot retain an entire source chunk.
+    // UTF-16LE preserves lone surrogates.
+    const raw = lineHasSlice ? Buffer.from(lineBuffer, 'utf16le').toString('utf16le') : lineBuffer
+    consumeLine(acc, raw.slice(0, Math.max(0, length - column + 1)), request)
     lineBuffer = ''
+    lineHasSlice = false
     lineLength = 0
     lastUnit = Number.NaN
     precedingUnit = Number.NaN
@@ -211,11 +223,11 @@ export async function buildWindow(
     let startPos = 0
     let newlinePos: number
     while ((newlinePos = chunk.indexOf('\n', startPos)) !== -1) {
-      appendToLineBuffer(chunk.slice(startPos, newlinePos))
+      appendToLineBuffer(chunk, startPos, newlinePos)
       flushLine()
       startPos = newlinePos + 1
     }
-    appendToLineBuffer(chunk.slice(startPos))
+    appendToLineBuffer(chunk, startPos, chunk.length)
   }
   if (lineLength > 0) flushLine()
   return finish(acc, request, displayPath)

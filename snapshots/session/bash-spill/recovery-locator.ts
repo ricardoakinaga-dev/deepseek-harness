@@ -18,7 +18,7 @@ export function apply(ctx: Context): void {
   const paths = new Map<string, string>()
   const installed = new Set<ToolDefinition>()
   const install = (): void => {
-    const tool = ctx.tools.get('bash')
+    const tool = ctx.tools.getRegisteredTools().find(definition => definition.name === 'bash')
     if (tool === undefined || installed.has(tool)) return
     installed.add(tool)
     const previous = tool.finalizeContent

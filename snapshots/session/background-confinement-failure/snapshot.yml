@@ -6,6 +6,8 @@ recording: authored
 header:
   class: background-confinement-failure
   pin: true
+  systemPromptSource: tool-call-turn
+  toolSchemasSource: tool-call-turn
 replay:
   override: true
 platform: posix

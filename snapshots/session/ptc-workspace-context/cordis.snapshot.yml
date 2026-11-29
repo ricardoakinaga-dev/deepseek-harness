@@ -29,10 +29,10 @@
     maxBytes: 65536
     projectRootMarkers: [AGENTS.md]
 
-- id: tool-executor-native
+- id: tool-registry-native
   disabled: true
 
-- id: tool-executor-ptc
+- id: tool-registry-ptc
   disabled: false
 
 - id: system-prompt
@@ -53,3 +53,8 @@
             models:
               - id: deepseek-v4-flash
               - id: deepseek-v4-pro
+
+# Recorded programs are async function bodies, so replay keeps the per-call runtime.
+- id: ptc-runtime
+  config:
+    executionMode: per-call

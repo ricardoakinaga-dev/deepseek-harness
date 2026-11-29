@@ -39,7 +39,7 @@ it('keeps the OAuth attempt alive after the answer uplink ends and reports a com
   async function* uplink(): AsyncGenerator<CodexLoginReply> { yield await answer.promise }
   const stream = await ctx.typertGateway.stream({
     namespace: 'codexLogin', method: 'login', args: {}, uplink: uplink(),
-    peer: new Peer(ctx.root, { principal: { kind: 'owner' } }),
+    peer: new Peer(ctx[Context.root], { principal: { kind: 'owner' } }),
   })
   const reader = stream[Symbol.asyncIterator]()
   const notice = await reader.next()

@@ -34,7 +34,7 @@ async function fixture() {
     },
   } as never)
   const routes: WebRoute[] = []
-  ctx.provide('webServer', { register: (route: WebRoute) => { routes.push(route); return () => {} } } as never)
+  ctx.provide('webServer', { host: '127.0.0.1', protocol: 'http:', register: (route: WebRoute) => { routes.push(route); return () => {} } } as never)
   await ctx.plugin(Connection)
   await ctx.plugin(LocalAttachmentStore, { dshHome: root })
   const data = Uint8Array.of(80, 75, 0, 255)
@@ -61,8 +61,26 @@ async function fixture() {
 it('requires browser authentication before lookup and downloads binary bytes without a desktop', async () => {
   const { ctx, routes, readEvent, data } = await fixture()
   const route = routes.find(entry => entry.path === '/api')!
+  expect(route.auth).toBe('required')
+  const cookie = 'download-session=owner'
+  ctx.connection.authentication.register({
+    authenticate(request) {
+      const supplied = request.headers instanceof Headers ? request.headers.get('cookie') : request.headers.cookie
+      return supplied === cookie ? ctx.connection.browserPeer : undefined
+    },
+  })
   const server = createServer((request, response) => {
-    void Promise.resolve(route.handler(request, response)).catch((error: unknown) => {
+    const admission = ctx.bail('webserver/authorize', {
+      headers: request.headers, method: request.method, socket: request.socket,
+      url: new URL(request.url ?? '/', 'http://127.0.0.1'),
+      transport: 'http',
+    }, 'required')
+    if (admission?.kind !== 'allow') {
+      response.writeHead(admission?.status ?? 401)
+      response.end()
+      return
+    }
+    void Promise.resolve(route.handler(request, response, admission.peer)).catch((error: unknown) => {
       response.destroy(error instanceof Error ? error : new Error(String(error)))
     })
   })
@@ -79,12 +97,6 @@ it('requires browser authentication before lookup and downloads binary bytes wit
   expect(unauthorized.status).toBe(401)
   await unauthorized.text()
   expect(readEvent).not.toHaveBeenCalled()
-  const tokenUrl = new URL(ctx.connection.authenticatedUrl(`http://${authority}`))
-  let cookie = ''
-  ctx.connection.authorizeIndex({ method: 'GET', url: tokenUrl.pathname + tokenUrl.search, headers: { host: authority } }, {
-    writeHead(_status, headers) { cookie = headers?.['set-cookie']?.split(';')[0] ?? '' },
-    end() {},
-  })
   const response = await fetch(url, { headers: { cookie } })
   expect(response.status).toBe(200)
   expect(response.headers.get('content-disposition')).toBe("attachment; filename*=UTF-8''%E6%8A%A5%E5%91%8A%20%28final%29.bin")

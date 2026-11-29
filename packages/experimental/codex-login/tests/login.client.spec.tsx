@@ -3,24 +3,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { RemoteStreamHandle } from '@deepseek-ai/dsh-typert-protocol'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { CodexLogin, type CodexLoginProps } from '../src/client/CodexLogin.tsx'
 import { en } from '../src/client/locales.ts'
 import type { CodexLoginFrame, CodexLoginReply } from '../src/types.ts'
 
 afterEach(cleanup)
-
-const standard: GlobalStandardProps = {
-  usePanelInfo: vi.fn() as GlobalStandardProps['usePanelInfo'],
-  useSessions: vi.fn() as GlobalStandardProps['useSessions'],
-  useSessionStatus: vi.fn() as GlobalStandardProps['useSessionStatus'],
-  useSessionRetainInfo: vi.fn() as GlobalStandardProps['useSessionRetainInfo'],
-  useResource: vi.fn() as GlobalStandardProps['useResource'],
-  useWorkspaces: vi.fn() as GlobalStandardProps['useWorkspaces'],
-  useRemoteAccess: vi.fn() as GlobalStandardProps['useRemoteAccess'],
-  useSessionAccess: vi.fn() as GlobalStandardProps['useSessionAccess'],
-  useWorkspaceAccess: vi.fn() as GlobalStandardProps['useWorkspaceAccess'],
-}
 
 it('opens ChatGPT sign-in, submits the callback code, and refreshes stored-grant status', async () => {
   const answer = Promise.withResolvers<CodexLoginReply>()
@@ -39,7 +26,6 @@ it('opens ChatGPT sign-in, submits the callback code, and refreshes stored-grant
     .mockResolvedValueOnce({ available: true, configured: false, writable: true, inFlight: false })
     .mockResolvedValueOnce({ available: true, configured: true, writable: true, inFlight: false })
   const props: CodexLoginProps = {
-    ...standard,
     provider: { provider: 'openai-codex', displayName: 'Codex', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-codex'], active: true },
     configured: true, keyConfigured: false,
     t: ((key: keyof typeof en) => en[key]) as CodexLoginProps['t'],

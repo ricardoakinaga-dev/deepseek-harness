@@ -8,3 +8,5 @@ header:
   pin: true
   systemPromptSource: tool-call-turn
   toolSchemasSource: tool-call-turn
+environment:
+  DSH_SNAPSHOT_SEARCH_KEY: snapshot-key

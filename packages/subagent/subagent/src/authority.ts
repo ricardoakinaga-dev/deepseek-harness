@@ -38,7 +38,7 @@ export function appendSubagentAuthority(parent: Agent, child: Agent): void {
     childId: child.id,
     sandboxMode: effective === undefined || (effective !== 'danger-full-access' && unconfined) ? null : effective,
     approvalPolicy: child.ctx.get('approval')?.overrideOf(child.session) ?? null,
-    toolFilter: { allow: child.ctx.tools.schemas(child).map(tool => tool.name).sort() },
+    toolFilter: { allow: child.ctx.tools.getRegisteredTools(child).map(tool => tool.name).sort() },
   })
 }
 
@@ -110,14 +110,14 @@ export function resolveDelegatedToolFilter(
   independentPreset = false,
 ): ToolRestriction {
   const tools = parent.ctx.tools
-  const inherited = tools.schemas(scopeParentOf(parent)).map(tool => tool.name).filter(name => name !== RUN_CODE_NAME)
+  const inherited = tools.getRegisteredTools(scopeParentOf(parent)).map(tool => tool.name).filter(name => name !== RUN_CODE_NAME)
   const available = new Set(inherited)
   if (requested !== undefined) {
     for (const name of [...requested.allow ?? [], ...requested.deny ?? []]) {
       if (!available.has(name)) throw new SubagentError(`toolFilter names unknown inherited tool "${name}"`, 'INVALID_TOOL_FILTER')
     }
   }
-  const visible = new Set(tools.schemas(parent).map(tool => tool.name))
+  const visible = new Set(tools.getRegisteredTools(parent).map(tool => tool.name))
   const ceiling = independentPreset
     ? { deny: inherited.filter(name => !visible.has(name)) }
     : { allow: inherited.filter(name => visible.has(name)) }

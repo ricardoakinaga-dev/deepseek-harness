@@ -11,7 +11,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { sep } from 'node:path'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, SearchResultView, ToolResult } from '@deepseek-ai/dsh-tools'
 import type { SpillRef } from '@deepseek-ai/dsh-spill'
 import { SearchError, runRipgrep, toWorkdirRelative, trySaveFormattedResult } from './search-core.ts'
@@ -65,26 +65,26 @@ export interface GlobInput {
 
 /**
  * Validate nonblank arguments and the exclusion protocol: at most 32 positive globs totaling
- * at most 8192 UTF-8 bytes. NUL is unavailable in subprocess argv. Invalid values throw an
- * ordinary tool argument error before spawning.
+ * at most 8192 UTF-8 bytes. NUL is unavailable in subprocess argv. Invalid values throw a
+ * ToolArgsError (INVALID_ARGS) before spawning.
  *
  * @param args - the schema-validated `glob` arguments.
  * @returns accepted arguments with `include_ignored` defaulted to false.
  */
 export function parseGlobArgs(args: GlobInput): GlobInput {
-  if (args.pattern.trim().length === 0) throw new Error('pattern must be a non-empty string')
-  if (args.path !== undefined && args.path.trim().length === 0) throw new Error('path must be a non-empty string when given')
-  if (args.pattern.includes('\0') || args.path?.includes('\0')) throw new Error('pattern and path must not contain NUL')
+  if (args.pattern.trim().length === 0) throw new ToolArgsError(['pattern must be a non-empty string'])
+  if (args.path !== undefined && args.path.trim().length === 0) throw new ToolArgsError(['path must be a non-empty string when given'])
+  if (args.pattern.includes('\0') || args.path?.includes('\0')) throw new ToolArgsError(['pattern and path must not contain NUL'])
   if (args.exclude !== undefined) {
-    if (args.exclude.length > 32) throw new Error('exclude accepts at most 32 globs')
+    if (args.exclude.length > 32) throw new ToolArgsError(['exclude accepts at most 32 globs'])
     let bytes = 0
     for (const pattern of args.exclude) {
       if (pattern.trim().length === 0 || pattern.startsWith('!') || pattern.includes('\0')) {
-        throw new Error('exclude entries must be non-empty positive globs without NUL; omit the leading !')
+        throw new ToolArgsError(['exclude entries must be non-empty positive globs without NUL; omit the leading !'])
       }
       bytes += Buffer.byteLength(pattern, 'utf8')
     }
-    if (bytes > 8192) throw new Error('exclude globs must total at most 8192 UTF-8 bytes')
+    if (bytes > 8192) throw new ToolArgsError(['exclude globs must total at most 8192 UTF-8 bytes'])
   }
   return {
     pattern: args.pattern,
@@ -103,22 +103,38 @@ export function parseGlobArgs(args: GlobInput): GlobInput {
  * ignored and hidden files. Positive ripgrep globs override ignore rules, so normal discovery
  * also intersects these matches with an unfiltered, ignore-respecting listing. Exclusions and
  * {@link GLOB_VCS_EXCLUDES} keep VCS metadata out.
+ * Simple directory prefixes prune unrelated subtrees through directory-name globs without changing the
+ * search root, path separators, or symlink handling. The last matching glob
+ * wins. A fixed 8 KiB budget bounds added argv bytes; larger additions retain
+ * the original traversal, since even linear growth can exceed command-line limits.
  *
  * @param input - the validated arguments.
  * @returns the complete ripgrep argument vector (excluding the binary itself).
  */
 export function buildGlobCommand(input: GlobInput): string[] {
-  return globCommand(input, true)
+  return globCommand(input, 'match')
 }
 
-/** Omit the positive glob for the ignore-respecting candidate listing. */
-function globCommand(input: GlobInput, matchPattern: boolean): string[] {
+/** Only the match pass uses positive globs. Classification retains hidden-file discovery. */
+function globCommand(input: GlobInput, mode: 'match' | 'candidates' | 'classify'): string[] {
+  const directories = input.pattern.split('/').slice(0, -1)
+  const pruning: string[] = []
+  if (mode === 'match' && input.path === undefined && directories.length > 0
+    && directories.every(part => /^[\w .-]+$/.test(part) && part !== '.' && part !== '..' && !GLOB_VCS_EXCLUDES.includes(part))) {
+    // Trailing slashes admit directories only, never files with the same names.
+    const directoryGlob = `--glob={${[...new Set(directories)].join(',')}}/`
+    if (directoryGlob.length + '--glob=!**'.length + 2 <= 8 * 1024) {
+      pruning.push('--glob=!**', directoryGlob)
+    }
+  }
   const parts = [
     '--files',
-    ...matchPattern ? [`--glob=${input.pattern}`] : [],
-    '--sort=modified',
+    ...pruning,
+    ...mode === 'match' ? [`--glob=${input.pattern}`] : [],
+    ...mode !== 'classify' ? ['--sort=modified'] : [],
     '--no-require-git',
-    ...input.include_ignored === true ? ['--no-ignore', '--hidden'] : [],
+    ...mode === 'match' && input.include_ignored === true ? ['--no-ignore'] : [],
+    ...mode === 'classify' || input.include_ignored === true ? ['--hidden'] : [],
     ...input.exclude?.map(pattern => `--glob=!${pattern}`) ?? [],
     // Two negated globs per VCS name: the bare form prunes the directory
     // during traversal; the /** form still excludes the contents when the
@@ -330,24 +346,21 @@ export function presentGlobResult(_args: { pattern: string; path?: string }, res
 }
 
 /**
- * Register the `glob` tool and its scope-aware system-prompt guidance.
+ * Register the `glob` tool and its system-prompt guidance with the same lifetime.
  *
  * @param ctx - the plugin context; registrations are effects scoped to it, and
  *   execution uses its `subprocess` service.
  * @param caps - the deployment's resolved glob caps (plugin config after defaulting).
  */
 export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
-  ctx.systemPrompt.section({
-    name: 'tool:glob',
-    order: ctx.systemPrompt.getSectionOrder('TOOL_GLOB'),
-    text: ({ scope }) => ctx.tools.get('glob', scope) === undefined
-      ? ''
-      : 'Use the glob tool — not shell find — to discover files by path pattern.',
-  })
-
   const overCapDescription = caps.sampleOverCapGlobResults ? 'is sampled across top-level entries' : 'keeps the first paths'
   const tool = defineTool({
     name: 'glob',
+    guidance: {
+      order: 'TOOL_GLOB',
+      text: 'Use the glob tool — not shell find — to discover files by path pattern.',
+      retirement: 'The glob tool is no longer available. Its guidance no longer applies.',
+    },
     description: 'Find files, not directories, whose paths match a glob pattern, respecting ignore rules by default. '
       + `Returns up to ${caps.maxResults} paths in modification-time order; a larger result ${overCapDescription} `
       + 'and reports where the complete list was saved. Explicitly included ignored paths are labelled and follow non-ignored paths.',
@@ -363,6 +376,8 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
       exclude: { type: 'array', items: { type: 'string' }, description: 'Positive globs to exclude, e.g. ["**/node_modules/**", "**/.next/**", "**/venv/**"]. At most 32 globs and 8192 UTF-8 bytes total.' },
     },
     timeoutMs: caps.timeoutMs,
+    // Path listing records no file observation; over-cap spilling runs in model-ordered post-execute.
+    isConcurrencySafe: () => true,
     output: {
       schema: {
         type: 'object',
@@ -393,7 +408,7 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
         const overflow = `glob ignore-respecting candidate listing cannot fit the remaining ${remaining} bytes of the ${caps.rawOutputMaxBytes}-byte raw output budget; narrow path or add exclude globs, or increase rawOutputMaxBytes; narrowing pattern does not reduce this listing`
         if (remaining === 0) throw new SearchError(overflow, 'SEARCH_RAW_OUTPUT_OVERFLOW')
         try {
-          const candidates = await runRipgrep(ctx, exec, 'glob', globCommand(input, false), remaining, caps.graceMs, caps.stderrMaxBytes)
+          const candidates = await runRipgrep(ctx, exec, 'glob', globCommand(input, 'candidates'), remaining, caps.graceMs, caps.stderrMaxBytes, { workdir: run.workdir })
           allowed = new Set(candidates.stdout.split('\n'))
         } catch (error: unknown) {
           if (!(error instanceof SearchError) || error.code !== 'SEARCH_RAW_OUTPUT_OVERFLOW') throw error
@@ -411,10 +426,11 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
 
       // Positive --glob patterns override ignore rules. Classify against a
       // second listing without that override, retaining only discovered candidates.
-      const respectedArgs = buildGlobCommand(input).filter(arg =>
-        arg !== '--no-ignore' && arg !== '--sort=modified' && arg !== `--glob=${input.pattern}`)
-      const respected = await runRipgrep(ctx, exec, 'glob ignore classification', respectedArgs, caps.rawOutputMaxBytes, caps.graceMs, caps.stderrMaxBytes,
-        new Set(run.stdout.split('\n').filter(Boolean)))
+      const respected = await runRipgrep(ctx, exec, 'glob ignore classification', globCommand(input, 'classify'),
+        caps.rawOutputMaxBytes, caps.graceMs, caps.stderrMaxBytes, {
+          workdir: run.workdir,
+          candidates: new Set(run.stdout.split('\n').filter(Boolean)),
+        })
       const visible = new Set(respected.stdout.split('\n').filter(Boolean).map(path => toWorkdirRelative(path, run.workdir)))
       const ordinary = all.filter(path => visible.has(path))
       const ignoredPaths = all.filter(path => !visible.has(path))
@@ -427,7 +443,7 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
 
   ctx.on('tools/post-execute', async (exec, result, next) => {
     const decision = await next()
-    const value = acceptedDirectCallValue(ctx, tool, exec, result, decision) as
+    const value = acceptedDirectCallValue(tool, exec, result, decision) as
       { root: string; paths: string[]; ignoredPaths: string[] } | undefined
     if (value === undefined) return decision
     const paths = value.paths

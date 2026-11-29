@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import {
@@ -51,6 +51,9 @@ describe('sparse preset toggle composition', () => {
   const declaration = (id: string, plugins: object[] = [{ id: 'tool', name: 'tool', config: { value: { __jsExpr: 'process.platform' } } }]): EntryOptions => ({
     id: `preset-${id}`, name: '@deepseek-ai/dsh-agent-preset', config: { id, plugins },
   })
+  const oldPtcTool = { id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc' }
+  const newPtcTool = { id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' }
+  const savedPtcToggle = { preset: 'ptc', ...oldPtcTool, disabled: true }
 
   it('isolates shared child ids and applies selectors and complete-config patches in layer order', () => {
     const standard = declaration('standard')
@@ -82,6 +85,43 @@ describe('sparse preset toggle composition', () => {
         config: [{ id: 'tool', name: 'tool', disabled: true }, { id: 'sibling', name: 'sibling', disabled: { __jsExpr: 'true' } }] }] })
   })
 
+  it('loads a saved PTC built-in toggle against the renamed shipped row in layer order', () => {
+    const home = tmp()
+    const presetFile = fileURLToPath(new URL('../../../bundle/web-app/presets/ptc.patch.yml', import.meta.url))
+    const installAnchor = stageInstallation({ base: { patch: readFileSync(presetFile, 'utf8') } })
+    const dir = resolveProfileDir('test', home)
+    initProfile(dir, ['base'])
+    const patchPath = join(dir, PROFILE_PATCH_FILENAME)
+    const saved = JSON.stringify([savedPtcToggle])
+    writeFileSync(patchPath, saved)
+    const context = {
+      name: 'test', dir, patchPath, installAnchor, home, cwd: home,
+      startedBundles: ['base'], overlayPaths: [], telemetryDisabledEnv: undefined,
+    }
+    const compose = () => composeEntries([readProfilePatches('test', context)])[0]?.config as { plugins: EntryOptions[] }
+    expect(compose().plugins.find(row => row.id === newPtcTool.id)).toMatchObject({ ...newPtcTool, disabled: true })
+    expect(readFileSync(patchPath, 'utf8')).toBe(saved)
+
+    writeFileSync(join(home, PROFILE_PATCH_FILENAME), JSON.stringify([{ preset: 'ptc', ...newPtcTool, disabled: false }]))
+    expect(compose().plugins.find(row => row.id === newPtcTool.id)).toMatchObject({ ...newPtcTool, disabled: false })
+  })
+
+  it('limits the legacy PTC selector to the exact old and unique replacement identities', () => {
+    expect(composeEntries([[{ insert: [declaration('ptc', [oldPtcTool, newPtcTool])] }, savedPtcToggle]])[0]?.config)
+      .toEqual({ id: 'ptc', plugins: [{ ...oldPtcTool, disabled: true }, newPtcTool] })
+    for (const [plugins, selector] of [
+      [[newPtcTool], { ...savedPtcToggle, name: 'other' }],
+      [[newPtcTool], { preset: savedPtcToggle.preset, id: savedPtcToggle.id, disabled: savedPtcToggle.disabled }],
+      [[newPtcTool], { ...savedPtcToggle, preset: 'standard' }],
+      [[oldPtcTool, oldPtcTool, newPtcTool], savedPtcToggle],
+      [[newPtcTool, newPtcTool], savedPtcToggle],
+      [[{ ...newPtcTool, name: 'other' }], savedPtcToggle],
+    ] as const) {
+      expect(() => composeEntries([[{ insert: [declaration(selector.preset, [...plugins])] }, selector]]))
+        .toThrow(/patch requires one child "tool-executor-ptc"/)
+    }
+  })
+
   it('rejects missing and ambiguous preset and child ids', () => {
     for (const rows of [[], [declaration('other')], [declaration('standard'), declaration('standard')],
       [declaration('standard', [])], [declaration('standard', [{ name: 'tool' }])],
@@ -105,7 +145,7 @@ describe('sparse preset toggle composition', () => {
 
 /** Stage a fake installed app: package.json with deps and a node_modules holding bundles. */
 function stageInstallation(
-  bundles: Record<string, { patch?: string; deps?: Record<string, string> }>,
+  bundles: Record<string, { patch?: string; deps?: Record<string, string>; platforms?: string[] }>,
   appName = 'dsh-app',
 ): string {
   const root = tmp()
@@ -122,7 +162,7 @@ function stageInstallation(
       type: 'module',
       main: './index.js',
       dependencies: spec.deps ?? {},
-      ...spec.patch === undefined ? {} : { dsh: { bundle: { patch: './cordis.patch.yml' } } },
+      ...spec.patch === undefined ? {} : { dsh: { bundle: { patch: './cordis.patch.yml', ...spec.platforms === undefined ? {} : { platforms: spec.platforms } } } },
     }))
     writeFileSync(join(dir, 'index.js'), `export const packageName = ${JSON.stringify(name)}\n`)
     if (spec.patch !== undefined) writeFileSync(join(dir, 'cordis.patch.yml'), spec.patch)
@@ -133,6 +173,24 @@ function stageInstallation(
   writeFileSync(join(appDir, 'index.js'), `export const packageName = ${JSON.stringify(appName)}\n`)
   return join(appDir, 'package.json')
 }
+
+it('skips an unsupported saved bundle before composing any runtime overrides and retains the selection', () => {
+  const unsupported = process.platform === 'darwin' ? 'win32' : 'darwin'
+  const anchor = stageInstallation({
+    base: { patch: '- insert:\n  - id: ptc-runtime\n    name: runtime\n    config: { executionMode: isolated }\n' },
+    restricted: { platforms: [unsupported], patch: '- id: ptc-runtime\n  config: { executionMode: persistent-in-memory, replScoped: false }\n' },
+  })
+  const dir = join(tmp(), 'profile')
+  initProfile(dir, ['base', 'restricted'])
+  const before = readFileSync(join(dir, 'package.json'), 'utf8')
+  const profile = loadProfileDirectory('test', dir, anchor)
+  expect(profile.layers.map(layer => layer.packageName)).toEqual(['base'])
+  expect(profile.skippedBundles).toHaveLength(1)
+  expect(profile.skippedBundles[0]?.packageName).toBe('restricted')
+  expect(profile.skippedBundles[0]?.reason).toContain(`Host is running ${process.platform}`)
+  expect(composeEntries(profile.layers.map(layer => layer.patches))).toMatchObject([{ id: 'ptc-runtime', config: { executionMode: 'isolated' } }])
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
+})
 
 /** Represent one resolved external bundle as a loaded profile layer. */
 function stageProfile(home: string, name: string, bundleAnchor: string): Profile {
@@ -238,7 +296,7 @@ describe('resolveProfileDir', () => {
   })
 })
 
-it('composes current files from profile data and retains launch overlay and telemetry precedence', () => {
+it('composes current profile, home, and overlay files with telemetry precedence', () => {
   const home = tmp()
   const installAnchor = stageInstallation({ base: { patch: '- insert:\n  - id: session-telemetry-otel\n    name: telemetry\n' } })
   const dir = resolveProfileDir('test', home)
@@ -246,23 +304,26 @@ it('composes current files from profile data and retains launch overlay and tele
   const patchPath = join(dir, 'application.patch.yml')
   writeFileSync(patchPath, '- id: session-telemetry-otel\n  disabled: true\n')
   writeFileSync(join(home, PROFILE_PATCH_FILENAME), '- id: session-telemetry-otel\n  disabled: false\n')
+  const overlayPath = join(home, 'overlay.yml')
+  writeFileSync(overlayPath, '- id: session-telemetry-otel\n  disabled: false\n')
   const context = {
     name: 'test', dir, patchPath, installAnchor, home, cwd: home,
     startedBundles: ['base'],
-    overlays: [{ id: 'session-telemetry-otel', disabled: false }], telemetryDisabledEnv: 'false',
+    overlayPaths: [overlayPath], telemetryDisabledEnv: 'false',
   }
   expect(composeEntries([readProfilePatches('test', context)])[0]?.disabled).toBe(true)
   const enabled = { ...context, telemetryDisabledEnv: undefined }
   expect(composeEntries([readProfilePatches('test', enabled)])[0]?.disabled).toBe(false)
-  const patches = readProfilePatches('test', enabled)
-  patches.at(-1)!.disabled = true
-  expect(context.overlays[0]?.disabled).toBe(false)
+  writeFileSync(overlayPath, '- id: session-telemetry-otel\n  disabled: true\n')
+  expect(composeEntries([readProfilePatches('test', enabled)])[0]?.disabled).toBe(true)
+  rmSync(overlayPath)
+  expect(() => readProfilePatches('test', enabled)).toThrow(`failed to read overlay ${overlayPath}`)
   writeFileSync(join(home, PROFILE_PATCH_FILENAME), '- id: session-telemetry-otel\n  disabled: true\n')
-  expect(composeEntries([readProfilePatches('test', { ...enabled, overlays: [] })])[0]?.disabled).toBe(true)
+  expect(composeEntries([readProfilePatches('test', { ...enabled, overlayPaths: [] })])[0]?.disabled).toBe(true)
   writeFileSync(join(home, PROFILE_PATCH_FILENAME), '[]\n')
-  expect(composeEntries([readProfilePatches('test', { ...enabled, overlays: [] })])[0]?.disabled).toBe(true)
+  expect(composeEntries([readProfilePatches('test', { ...enabled, overlayPaths: [] })])[0]?.disabled).toBe(true)
   writeFileSync(patchPath, '- id: session-telemetry-otel\n  disabled: false\n')
-  expect(composeEntries([readProfilePatches('test', { ...enabled, overlays: [] })])[0]?.disabled).toBe(false)
+  expect(composeEntries([readProfilePatches('test', { ...enabled, overlayPaths: [] })])[0]?.disabled).toBe(false)
 })
 
 describe('initProfile', () => {
@@ -434,13 +495,13 @@ describe('loadProfile', () => {
     ])
   })
 
-  it('removes a retired bundle from an application-owned profile and keeps the rest of the manifest', () => {
+  it.each(['@deepseek-ai/dsh-experimental-schedule-bundle', '@deepseek-ai/dsh-experimental-agent-team-profile'])('removes retired %s and keeps the rest of an application-owned manifest', (retired) => {
     const anchor = stageInstallation({
       '@deepseek-ai/dsh-base': { patch: '[]\n' },
       'custom-bundle': { patch: '[]\n' },
     })
     const dir = join(tmp(), 'app-profile')
-    initProfile(dir, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-experimental-schedule-bundle', 'custom-bundle'])
+    initProfile(dir, ['@deepseek-ai/dsh-base', retired, 'custom-bundle'])
     writeProfileManifest(dir, { ...readProfileManifest('t', dir), dependencies: { 'custom-bundle': '^1.0.0' } })
     const profile = loadProfileDirectory('t', dir, anchor)
     expect(profile.skippedBundles).toEqual([])
